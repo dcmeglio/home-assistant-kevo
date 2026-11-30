@@ -1,0 +1,6 @@
+# Test/lint dependencies, pinned to the Home Assistant release we target.
+homeassistant==2026.11.3
+pytest-homeassistant==2026.11.3
+pytest-cov
+ruff
+mypy

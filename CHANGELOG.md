@@ -1,0 +1,58 @@
+# Changelog
+
+## 2.0.0
+
+Rewrite for Home Assistant 2026.11.
+
+### Fixed
+- "Detected blocking call to load_default_certs / set_default_verify_paths"
+  warnings at startup and on every websocket reconnect.
+- HTTP clients were created per request and never closed (connection leak).
+- Lock state reported over REST as jammed with no position (`BoltJam`), or
+  missing/unrecognised, is now unknown instead of "unlocked". (A jam still
+  shows as Jammed.)
+
+### Changed
+- Removed the unmaintained `aiokevoplus` dependency (and with it `httpx`,
+  `websockets`, `pkce` and `PyJWT`). The Kevo client now lives in the
+  integration and uses Home Assistant's aiohttp session. No requirements remain.
+- Requires Home Assistant 2026.11 or newer (uses `probatio` schemas).
+- Config entry data lives in `runtime_data`. Push-only entities, so no
+  `DataUpdateCoordinator`.
+- Entities go unavailable while the Kevo push connection is down. After a
+  reconnect, lock state is refreshed over REST before they come back, so
+  changes missed during the outage are picked up.
+- A websocket push that arrives while lock state is being fetched is no
+  longer overwritten by the (older) fetched state. Only the fields the push
+  set (position or battery) are kept; the rest of the fresh state applies.
+- Lock state is refreshed every time the push connection (re)connects, before
+  entities become available. If that refresh fails, entities stay unavailable
+  and it is retried with backoff, instead of showing old state.
+- A lock the Kevo cloud stops listing shows as unavailable until it returns;
+  a selected lock missing when the integration starts gets its entities as
+  soon as it is listed, without a reload.
+- Unexpected websocket message shapes or values (including non-finite battery
+  levels) are ignored instead of stopping push updates.
+- Lock state refreshes run one at a time, so an older snapshot can't
+  overwrite a newer one.
+- If saved credentials or a token refresh ever sign in to a different Kevo
+  account, the integration asks you to re-authenticate.
+- Entities never come back as available after the integration is unloaded.
+- Devices are only removed when you deselect a lock in Configure, never because
+  a lock was missing from one cloud response.
+- Lock entity name follows the device name; battery sensor is diagnostic.
+- The Kevo device id is now stored in the config entry, so it no longer changes
+  when your password changes (1.x entries are migrated with the same id).
+
+### Added
+- Proper re-authentication flow (password only, account checked).
+- Options changes reload automatically; stale devices are removed and can be
+  deleted from the UI.
+- Diagnostics download with credentials, lock IDs and lock names redacted
+  (also works when setup failed).
+- Translated error messages for failed lock/unlock commands.
+- Published for the Home Assistant Marketplace: brand images in the
+  integration's `brand/` folder, finished translations only (no
+  `strings.json`), manifest categories, and My Home Assistant buttons.
+- Tests (98% coverage), hassfest, Marketplace (HACS action) and lint/type-check
+  CI.

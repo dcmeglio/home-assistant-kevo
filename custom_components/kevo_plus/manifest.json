@@ -16,5 +16,5 @@
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/AnthonyBe/home-assistant-kevo/issues",
   "requirements": [],
-  "version": "2.0.1"
+  "version": "2.0.2"
 }

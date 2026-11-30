@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import hashlib
 import hmac
 import html
@@ -96,6 +96,12 @@ class KevoLock:
     is_locking: bool = False
     is_unlocking: bool = False
 
+    def update_from(self, other: KevoLock) -> None:
+        """Copy state from a freshly fetched lock, keeping this object."""
+        for field in fields(self):
+            if field.name != "lock_id":
+                setattr(self, field.name, getattr(other, field.name))
+
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> KevoLock:
         """Build a lock from a REST ``locks`` entry."""
@@ -106,9 +112,19 @@ class KevoLock:
             firmware=data.get("firmwareVersion"),
             brand=data.get("brand"),
             battery_level=data.get("batteryLevel"),
-            is_locked=state in ("Locked", "LockedBoltJam"),
+            is_locked=_REST_LOCKED.get(state),
             is_jammed=state in ("BoltJam", "UnlockedBoltJam", "LockedBoltJam"),
         )
+
+
+# REST boltState -> is_locked. A plain "BoltJam" (or a missing/unknown state)
+# says nothing about the bolt position, so it maps to None (unknown).
+_REST_LOCKED: dict[Any, bool] = {
+    "Locked": True,
+    "LockedBoltJam": True,
+    "Unlocked": False,
+    "UnlockedBoltJam": False,
+}
 
 
 def generate_pkce_pair() -> tuple[str, str]:
@@ -171,6 +187,16 @@ def generate_device_certificate(
     return base64.b64encode(bytes(out)).decode()
 
 
+def describe_error(err: BaseException) -> str:
+    """Describe an error without its message.
+
+    aiohttp errors include the request URL, and the websocket URL carries the
+    access token, so never log or wrap the raw exception text.
+    """
+    status = getattr(err, "status", None)
+    return f"{type(err).__name__} (HTTP {status})" if status else type(err).__name__
+
+
 def websocket_verification(cnonce: str, snonce: str) -> str:
     """Sign the nonces as required to open the websocket."""
     message = base64.b64decode(snonce) + base64.b64decode(cnonce)
@@ -226,6 +252,7 @@ class KevoApi:
         self._connected = False
         self._was_connected = False
         self._closing = False
+        self._attempts = 0
 
     @property
     def user_id(self) -> str | None:
@@ -253,7 +280,9 @@ class KevoApi:
             async with self._session.request(method, url, **kwargs) as resp:
                 return resp.status, resp.headers, await resp.text()
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise KevoConnectionError(f"Error talking to Kevo: {err}") from err
+            raise KevoConnectionError(
+                f"Error talking to Kevo: {describe_error(err)}"
+            ) from err
 
     @staticmethod
     def _expect(status: int, *allowed: int) -> None:
@@ -267,15 +296,28 @@ class KevoApi:
         except ValueError as err:
             raise KevoConnectionError("Invalid JSON from Kevo") from err
 
-    def _store_tokens(self, data: dict[str, Any]) -> None:
+    def _store_tokens(self, data: dict[str, Any], *, refresh: bool = False) -> None:
+        """Store tokens from a token response.
+
+        A refresh response may omit refresh_token and id_token (RFC 6749 6,
+        OIDC Core 12.2); keep the stored values then. Login stays strict.
+        """
         try:
-            self._access_token = data["access_token"]
-            self._refresh_token = data["refresh_token"]
-            self._expires_at = time.time() + float(data["expires_in"])
-            id_token = data["id_token"]
+            access_token = data["access_token"]
+            expires_at = time.time() + float(data["expires_in"])
+            refresh_token = (
+                data["refresh_token"]
+                if not refresh
+                else data.get("refresh_token", self._refresh_token)
+            )
+            id_token = data["id_token"] if not refresh else data.get("id_token")
         except (KeyError, TypeError, ValueError) as err:
             raise KevoConnectionError("Incomplete token response") from err
-        self._user_id = decode_jwt_payload(id_token)["sub"]
+        user_id = decode_jwt_payload(id_token)["sub"] if id_token else self._user_id
+        self._access_token = access_token
+        self._expires_at = expires_at
+        self._refresh_token = refresh_token
+        self._user_id = user_id
 
     async def login(self, username: str, password: str) -> None:
         """Log in through the UniKey web flow and obtain tokens."""
@@ -394,7 +436,7 @@ class KevoApi:
             if status in (400, 401):
                 raise KevoAuthError("Refresh token rejected")
             self._expect(status, 200)
-            self._store_tokens(self._json(body))
+            self._store_tokens(self._json(body), refresh=True)
 
     async def _server_nonce(self) -> str:
         status, headers, _ = await self._request(
@@ -436,10 +478,19 @@ class KevoApi:
         """Fetch all locks on the account."""
         data = await self._api_request("GET", f"/api/v2/users/{self._user_id}/locks")
         try:
-            locks = [KevoLock.from_api(item) for item in data["locks"]]
+            fetched = [KevoLock.from_api(item) for item in data["locks"]]
         except (KeyError, TypeError) as err:
             raise KevoConnectionError("Unexpected locks response") from err
-        self._locks = {lock.lock_id: lock for lock in locks}
+        # Update known locks in place: entities hold references to these
+        # objects, and websocket pushes mutate them.
+        locks: list[KevoLock] = []
+        for new in fetched:
+            if (current := self._locks.get(new.lock_id)) is not None:
+                current.update_from(new)
+                locks.append(current)
+            else:
+                self._locks[new.lock_id] = new
+                locks.append(new)
         return locks
 
     async def _send_command(self, lock_id: str, command: int) -> None:
@@ -526,6 +577,43 @@ class KevoApi:
         query = "".join(f"{k}={quote(v, safe=_URL_SAFE)}&" for k, v in params.items())
         return URL(f"{WS_URL_BASE}/v3/web/{self._user_id}?{query}", encoded=True)
 
+    async def _resync(self) -> None:
+        """Refresh lock state over REST and notify listeners."""
+        try:
+            locks = await self.get_locks()
+        except KevoAuthError:
+            raise
+        except KevoError as err:
+            _LOGGER.debug("Could not resync Kevo locks after reconnect: %s", err)
+            return
+        for lock in locks:
+            for callback in list(self._lock_callbacks):
+                callback(lock)
+
+    async def _websocket_session(self) -> None:
+        """Connect once and process messages until the socket closes."""
+        await self._ensure_token()
+        url = await self._websocket_url()
+        async with self._session.ws_connect(
+            url,
+            heartbeat=WS_HEARTBEAT,
+            headers={"User-Agent": BROWSER_USER_AGENT},
+        ) as ws:
+            self._ws = ws
+            self._attempts = 0
+            _LOGGER.debug("Connected to Kevo websocket")
+            if self._was_connected:
+                # Events during the outage were missed: resync first.
+                await self._resync()
+            self._set_connected(True)
+            async for msg in ws:
+                if msg.type is aiohttp.WSMsgType.TEXT:
+                    self.process_message(msg.data)
+                elif msg.type is aiohttp.WSMsgType.BINARY:
+                    self.process_message(msg.data.decode(errors="replace"))
+                elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                    break
+
     async def run_websocket(
         self, on_auth_failed: Callable[[], None] | None = None
     ) -> None:
@@ -535,46 +623,28 @@ class KevoApi:
         backoff; stops and calls ``on_auth_failed`` if credentials stop working.
         """
         self._closing = False
-        attempts = 0
+        self._attempts = 0
         while not self._closing:
             try:
-                await self._ensure_token()
-                url = await self._websocket_url()
-                async with self._session.ws_connect(
-                    url,
-                    heartbeat=WS_HEARTBEAT,
-                    headers={"User-Agent": BROWSER_USER_AGENT},
-                ) as ws:
-                    self._ws = ws
-                    attempts = 0
-                    _LOGGER.debug("Connected to Kevo websocket")
-                    self._set_connected(True)
-                    async for msg in ws:
-                        if msg.type is aiohttp.WSMsgType.TEXT:
-                            self.process_message(msg.data)
-                        elif msg.type is aiohttp.WSMsgType.BINARY:
-                            self.process_message(msg.data.decode(errors="replace"))
-                        elif msg.type in (
-                            aiohttp.WSMsgType.CLOSED,
-                            aiohttp.WSMsgType.ERROR,
-                        ):
-                            break
+                await self._websocket_session()
             except KevoAuthError:
                 _LOGGER.debug("Kevo credentials rejected while reconnecting")
                 self._set_connected(False)
                 if on_auth_failed is not None:
                     on_auth_failed()
                 return
-            except (KevoError, aiohttp.ClientError, TimeoutError) as err:
+            except KevoError as err:
                 _LOGGER.debug("Kevo websocket error: %s", err)
+            except (aiohttp.ClientError, TimeoutError) as err:
+                _LOGGER.debug("Kevo websocket error: %s", describe_error(err))
             finally:
                 self._ws = None
 
             self._set_connected(False)
             if self._closing:
                 break
-            attempts += 1
-            await asyncio.sleep(min(2**attempts, MAX_RECONNECT_DELAY))
+            self._attempts += 1
+            await asyncio.sleep(min(2**self._attempts, MAX_RECONNECT_DELAY))
 
     async def close(self) -> None:
         """Stop the websocket loop and close the socket."""

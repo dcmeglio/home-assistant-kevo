@@ -63,7 +63,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: KevoConfigEntry) -> bool
     wanted = selected_lock_ids(entry)
     locks = [lock for lock in all_locks if lock.lock_id in wanted]
     entry.runtime_data = KevoData(api=api, locks=locks)
-    _remove_stale_devices(hass, entry, {lock.lock_id for lock in locks})
+    # Only explicit deselection removes devices: a lock missing from one cloud
+    # response must not take its entities (and their customisations) with it.
+    _remove_stale_devices(hass, entry, set(wanted))
 
     @callback
     def _auth_failed() -> None:
@@ -117,7 +119,7 @@ async def async_remove_config_entry_device(
 def _remove_stale_devices(
     hass: HomeAssistant, entry: ConfigEntry, active: set[str]
 ) -> None:
-    """Remove devices for locks that were deselected or removed from the account."""
+    """Remove devices for locks the user deselected."""
     registry = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
         ids = {i for d, i in device.identifiers if d == DOMAIN}

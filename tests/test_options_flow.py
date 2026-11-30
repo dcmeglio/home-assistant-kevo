@@ -60,3 +60,34 @@ async def test_options_flow_errors(
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == reason
+
+
+async def test_cancelled_options_flow_keeps_push_updates(
+    hass: HomeAssistant, mock_api: ApiMocks, mock_config_entry: MockConfigEntry
+) -> None:
+    """Opening then cancelling Configure must not freeze entity state.
+
+    The options flow refetches locks; entities must keep seeing pushes.
+    """
+    import json  # noqa: PLC0415
+
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("lock.back_door").state == "unlocked"
+
+    result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    hass.config_entries.options.async_abort(result["flow_id"])
+
+    mock_api.api.process_message(
+        json.dumps(
+            {
+                "messageType": "LockStatus",
+                "messageData": {"lockId": BACK, "boltState": 1, "batteryLevel": 42},
+            }
+        )
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("lock.back_door").state == "locked"
+    assert hass.states.get("sensor.back_door_battery").state == "42"

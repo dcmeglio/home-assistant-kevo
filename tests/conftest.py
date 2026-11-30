@@ -28,6 +28,24 @@ def make_locks() -> list[KevoLock]:
     ]
 
 
+def _to_api(lock: KevoLock) -> dict[str, Any]:
+    """Render a lock as a REST ``locks`` entry."""
+    if lock.is_jammed:
+        state = {True: "LockedBoltJam", False: "UnlockedBoltJam"}.get(
+            lock.is_locked, "BoltJam"
+        )
+    else:
+        state = {True: "Locked", False: "Unlocked"}.get(lock.is_locked, "Unknown")
+    return {
+        "id": lock.lock_id,
+        "name": lock.name,
+        "firmwareVersion": lock.firmware,
+        "brand": lock.brand,
+        "batteryLevel": lock.battery_level,
+        "boltState": state,
+    }
+
+
 @pytest.fixture
 def mock_config_entry() -> MockConfigEntry:
     """Return a 2.x config entry."""
@@ -59,9 +77,12 @@ class ApiMocks:
             self.instances.append(api)
             api._user_id = USER_ID
 
+        real_get_locks = KevoApi.get_locks
+
         async def get_locks(api: KevoApi) -> list[KevoLock]:
-            api._locks = {lock.lock_id: lock for lock in self.locks}
-            return self.locks
+            # Run the real get_locks (cache/in-place logic) over fake HTTP.
+            with patch.object(api, "_api_request", self._fake_api_request):
+                return await real_get_locks(api)
 
         async def run_websocket(api: KevoApi, on_auth_failed: Any = None) -> None:
             api._set_connected(True)
@@ -78,6 +99,10 @@ class ApiMocks:
         self.run_websocket: AsyncMock
         self.lock: AsyncMock
         self.unlock: AsyncMock
+
+    async def _fake_api_request(self, method: str, path: str, body: Any = None) -> Any:
+        """Serve the locks list as the Kevo REST API would."""
+        return {"locks": [_to_api(lock) for lock in self.locks]}
 
     @property
     def api(self) -> KevoApi:

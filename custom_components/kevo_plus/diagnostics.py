@@ -19,9 +19,11 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: KevoConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
-    data = entry.runtime_data
-    return {
+    diagnostics: dict[str, Any] = {
         "entry": async_redact_data(entry.as_dict(), TO_REDACT),
-        "websocket_connected": data.api.connected,
-        "locks": [asdict(lock) for lock in data.locks],
     }
+    # runtime_data is only set once setup succeeded.
+    if (data := getattr(entry, "runtime_data", None)) is not None:
+        diagnostics["websocket_connected"] = data.api.connected
+        diagnostics["locks"] = [asdict(lock) for lock in data.locks]
+    return diagnostics

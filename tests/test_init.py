@@ -239,3 +239,41 @@ async def test_remove_device_rules(
         }
     )
     assert (await client.receive_json())["success"]
+
+
+async def test_lock_missing_from_cloud_keeps_its_device(
+    hass: HomeAssistant,
+    mock_api: ApiMocks,
+    mock_config_entry: MockConfigEntry,
+    device_registry: dr.DeviceRegistry,
+) -> None:
+    """A selected lock absent from one cloud response is not deleted."""
+    await _setup(hass, mock_config_entry)
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+    mock_api.locks = [lk for lk in mock_api.locks if lk.lock_id != BACK]
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    assert (
+        device_registry.async_get_device_by_identifier(
+            (DOMAIN, BACK), mock_config_entry.entry_id
+        )
+        is not None
+    )
+
+
+async def test_diagnostics_when_setup_failed(
+    hass: HomeAssistant, mock_api: ApiMocks, mock_config_entry: MockConfigEntry
+) -> None:
+    """Diagnostics still download (redacted) if setup never completed."""
+    from custom_components.kevo_plus.diagnostics import (  # noqa: PLC0415
+        async_get_config_entry_diagnostics,
+    )
+
+    mock_api.login.side_effect = KevoConnectionError
+    await _setup(hass, mock_config_entry)
+    assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+    diag = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+    assert diag["entry"]["data"]["password"] == "**REDACTED**"
+    assert "locks" not in diag

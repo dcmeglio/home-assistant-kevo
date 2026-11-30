@@ -6,6 +6,7 @@ import asyncio
 import base64
 from collections import deque
 import json
+import logging
 from typing import Any, Self
 from unittest.mock import MagicMock, patch
 import uuid
@@ -165,6 +166,10 @@ async def test_get_locks_parses_states() -> None:
             {"id": "a", "name": "A", "boltState": "Locked", "batteryLevel": 90},
             {"id": "b", "name": "B", "boltState": "UnlockedBoltJam"},
             {"id": "c", "name": "C", "boltState": "LockedBoltJam"},
+            {"id": "d", "name": "D", "boltState": "Unlocked"},
+            {"id": "e", "name": "E", "boltState": "BoltJam"},
+            {"id": "f", "name": "F"},
+            {"id": "g", "name": "G", "boltState": "SomethingNew"},
         ]
     }
     client, session = await logged_in(nonce(), FakeResponse(200, body))
@@ -173,6 +178,12 @@ async def test_get_locks_parses_states() -> None:
         ("a", True, False),
         ("b", False, True),
         ("c", True, True),
+        ("d", False, False),
+        # Jammed with unknown position, and missing/unknown states, are
+        # unknown rather than "unlocked".
+        ("e", None, True),
+        ("f", None, False),
+        ("g", None, False),
     ]
     assert locks[0].battery_level == 90
     method, url, kwargs = session.requests[-1]
@@ -418,11 +429,21 @@ class FakeWs:
 
 async def test_run_websocket_processes_and_reconnects() -> None:
     """Messages are applied; a dropped socket reconnects; close() stops."""
-    client, session = await logged_in(nonce(), nonce())
+    snapshot = {
+        "locks": [{"id": "a", "name": "A", "boltState": "Unlocked", "batteryLevel": 20}]
+    }
+    # nonce for ws #1, nonce for ws #2, then the resync GET (nonce + locks).
+    client, session = await logged_in(
+        nonce(), nonce(), nonce(), FakeResponse(200, snapshot)
+    )
     lock = KevoLock("a", "A", None, None, 50, False, False)
     client._locks = {"a": lock}
     states: list[bool] = []
     client.register_connection_callback(states.append)
+    pushed: list[tuple[bool | None, bool]] = []
+    client.register_lock_callback(
+        lambda lk: pushed.append((lk.is_locked, client.connected))
+    )
     text = aiohttp.WSMessage(
         aiohttp.WSMsgType.TEXT, _msg(lockId="a", boltState=kevo.BOLT_LOCKED), None
     )
@@ -447,11 +468,16 @@ async def test_run_websocket_processes_and_reconnects() -> None:
     session.ws_connect = ws_connect  # type: ignore[attr-defined]
     with patch.object(kevo.asyncio, "sleep") as sleep:
         await client.run_websocket()
-    assert lock.is_locked is True
-    assert lock.battery_level == 33
+    # The REST snapshot taken after reconnecting replaces the pre-outage push
+    # state, updates the same object, and is published before availability.
+    assert pushed[1] == (True, True)  # binary frame applied (battery 33)
+    assert client._locks["a"] is lock
+    assert (lock.is_locked, lock.battery_level) == (False, 20)
+    assert pushed[-1] == (False, False)
     assert connects == 2
     assert states == [True, False, True, False]
     sleep.assert_awaited_once_with(2)
+    assert session.requests[-1][1].endswith("/users/user-1/locks")
 
 
 async def test_run_websocket_auth_failure_stops() -> None:
@@ -488,3 +514,132 @@ async def test_run_websocket_backoff_is_capped() -> None:
     ):
         await client.run_websocket()
     assert delays == [2, 4, 8, 16, 32, 64, 128, 240, 240]
+
+
+async def test_get_locks_updates_existing_objects_in_place() -> None:
+    """Refetching keeps the objects entities hold, and adds new locks."""
+    first = {"locks": [{"id": "a", "name": "A", "boltState": "Locked"}]}
+    second = {
+        "locks": [
+            {"id": "a", "name": "A2", "boltState": "Unlocked", "batteryLevel": 5},
+            {"id": "b", "name": "B", "boltState": "Locked"},
+        ]
+    }
+    client, _ = await logged_in(
+        nonce(), FakeResponse(200, first), nonce(), FakeResponse(200, second)
+    )
+    (original,) = await client.get_locks()
+    refreshed = await client.get_locks()
+    assert refreshed[0] is original
+    assert (original.name, original.is_locked, original.battery_level) == (
+        "A2",
+        False,
+        5,
+    )
+    assert refreshed[1].lock_id == "b"
+    # Pushes still reach the original object.
+    client.process_message(_msg(lockId="a", boltState=kevo.BOLT_LOCKED))
+    assert original.is_locked is True
+
+
+async def test_resync_failure_keeps_running() -> None:
+    """A failed resync after reconnect is tolerated; the socket still works."""
+    client, session = await logged_in(nonce(), nonce(), nonce(), FakeResponse(500))
+    lock = KevoLock("a", "A", None, None, 50, False, False)
+    client._locks = {"a": lock}
+    text = aiohttp.WSMessage(
+        aiohttp.WSMsgType.TEXT, _msg(lockId="a", boltState=kevo.BOLT_LOCKED), None
+    )
+    sockets = [FakeWs([]), FakeWs([text])]
+
+    def ws_connect(url: URL, **kwargs: Any) -> FakeWs:
+        if len(sockets) == 1:
+            client._closing = True
+        return sockets.pop(0)
+
+    session.ws_connect = ws_connect  # type: ignore[attr-defined]
+    with patch.object(kevo.asyncio, "sleep"):
+        await client.run_websocket()
+    assert lock.is_locked is True
+
+
+async def test_resync_auth_failure_reports() -> None:
+    """Credentials rejected during resync stop the loop and start reauth."""
+    client, session = await logged_in(
+        nonce(), nonce(), nonce(), FakeResponse(403), FakeResponse(400)
+    )
+    sockets = [FakeWs([]), FakeWs([])]
+
+    def ws_connect(url: URL, **kwargs: Any) -> FakeWs:
+        return sockets.pop(0)
+
+    session.ws_connect = ws_connect  # type: ignore[attr-defined]
+    failed = asyncio.Event()
+    with patch.object(kevo.asyncio, "sleep"):
+        await client.run_websocket(failed.set)
+    assert failed.is_set()
+    assert client.connected is False
+
+
+async def test_websocket_errors_never_log_the_token(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed handshake logs the error type/status, not the tokened URL."""
+    caplog.set_level(logging.DEBUG)
+    client, session = await logged_in(nonce())
+    seen_url: list[str] = []
+
+    def ws_connect(url: URL, **kwargs: Any) -> FakeWs:
+        client._closing = True
+        seen_url.append(str(url))
+        raise aiohttp.WSServerHandshakeError(
+            MagicMock(real_url=url, url=url), (), status=401, message="nope"
+        )
+
+    session.ws_connect = ws_connect  # type: ignore[attr-defined]
+    await client.run_websocket()
+    assert "Authorization=Bearer%20access" in seen_url[0]  # token really in URL
+    assert "WSServerHandshakeError (HTTP 401)" in caplog.text
+    assert "Bearer" not in caplog.text
+    assert "resi-prd-ws" not in caplog.text
+
+
+async def test_request_errors_are_sanitised() -> None:
+    """Wrapped REST errors carry the type, not the aiohttp message."""
+    err = aiohttp.ClientConnectionError("https://x/?Authorization=Bearer%20secret")
+    with pytest.raises(KevoConnectionError) as exc:
+        await KevoApi(FakeSession(err), DEVICE).login("me", "pw")  # type: ignore[arg-type]
+    assert "secret" not in str(exc.value)
+    assert "ClientConnectionError" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("response", "refresh_token"),
+    [
+        ({"access_token": "a2", "expires_in": 3600}, "refresh"),
+        ({"access_token": "a2", "expires_in": 3600, "refresh_token": "r2"}, "r2"),
+        (
+            {"access_token": "a2", "expires_in": 3600, "id_token": jwt("user-1")},
+            "refresh",
+        ),
+    ],
+)
+async def test_refresh_response_may_omit_fields(
+    response: dict[str, Any], refresh_token: str
+) -> None:
+    """A refresh without refresh_token/id_token keeps the stored values."""
+    client, _ = await logged_in(FakeResponse(200, response))
+    client._expires_at = 0
+    await client._ensure_token()
+    assert client._access_token == "a2"
+    assert client._refresh_token == refresh_token
+    assert client.user_id == "user-1"
+    assert client._expires_at > 0
+
+
+async def test_login_token_response_stays_strict() -> None:
+    """Login still requires the refresh and identity tokens."""
+    script = login_script()
+    script[-1] = FakeResponse(200, {"access_token": "a", "expires_in": 60})
+    with pytest.raises(KevoConnectionError):
+        await KevoApi(FakeSession(*script), DEVICE).login("me", "pw")  # type: ignore[arg-type]

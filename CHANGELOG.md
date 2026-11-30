@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.1
+
+### Changed
+- New integration icon: a round metal deadbolt face with a glowing blue ring
+  and keyhole. Original artwork (no third-party names or logos); it works on
+  light and dark themes, so the separate dark variants were removed. The
+  generator lives in `scripts/make_lock_icon.py`.
+
 ## 2.0.0
 
 Rewrite for Home Assistant 2026.11.

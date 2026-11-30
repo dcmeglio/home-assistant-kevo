@@ -1,16 +1,13 @@
 {
   "domain": "kevo_plus",
   "name": "Kevo Plus",
-  "documentation": "https://github.com/dcmeglio/home-assistant-kevo",
-  "issue_tracker": "https://github.com/dcmeglio/home-assistant-kevo/issues",
+  "codeowners": ["@AnthonyBe"],
   "config_flow": true,
-  "dependencies": [],
-  "codeowners": [
-    "dcmeglio"
-  ],
-  "requirements": [
-    "aiokevoplus==4.4.0"
-  ],
-  "version": "1.4.0",
-  "iot_class": "cloud_push"
+  "documentation": "https://github.com/AnthonyBe/home-assistant-kevo",
+  "integration_type": "hub",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/AnthonyBe/home-assistant-kevo/issues",
+  "loggers": ["custom_components.kevo_plus"],
+  "requirements": [],
+  "version": "2.0.0"
 }

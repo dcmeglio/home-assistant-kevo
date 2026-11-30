@@ -1,22 +1,69 @@
-# Hass.io custom component - Kevo
+# Kevo Plus for Home Assistant
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/integration) <a href="https://www.buymeacoffee.com/dcmeglio" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/default-orange.png" alt="Buy Me A Coffee" height="28" width="119"></a>
+[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/integration)
+[![Validate](https://github.com/AnthonyBe/home-assistant-kevo/actions/workflows/validate.yml/badge.svg)](https://github.com/AnthonyBe/home-assistant-kevo/actions/workflows/validate.yml)
 
+Control Kwikset / Baldwin Kevo smart locks through the Kevo Plus cloud.
+State changes are pushed over a websocket, so there is no polling.
 
-
+Maintained fork of [dcmeglio/home-assistant-kevo](https://github.com/dcmeglio/home-assistant-kevo).
+Version 2.0 is a rewrite for current Home Assistant releases. It has **no
+third-party Python dependencies**: the Kevo cloud client lives in the
+integration and uses Home Assistant's own aiohttp session. That fixes the
+"Detected blocking call to load_default_certs / set_default_verify_paths"
+warnings that the old `aiokevoplus` library caused.
 
 ## What you need
 
-- A Kevo smart lock
-- Kevo Plus bluetooth enabled gateway
-- Reference : https://www.weiserlock.com/en/kevo/smart-lock
-- Opt into the new Kevo login on mykevo.com
-- A username on mykevo.com that has Admin eKeys to the locks you want to control
+- Home Assistant **2026.11** or newer
+- A Kevo smart lock and a Kevo Plus gateway
+- A mykevo.com account using the new Kevo login, with Admin eKeys for the locks
 
-## Note
+## Install
 
-This has only been tested with Kwikset and Baldwin locks and it may not work with Weiser locks. If it does, please let me know!
+1. In HACS, add `https://github.com/AnthonyBe/home-assistant-kevo` as a custom
+   repository (type: Integration) and install **Kevo Plus**.
+2. Restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration → Kevo Plus**.
 
-## Kevo custom component setup
+## Entities
 
-This component can be installed easily using HACS. The installation is handled via the UI, just add the integration by searching for `Kevo Plus`
+Each lock becomes a device with:
+
+| Entity | Notes |
+| --- | --- |
+| Lock | Lock / unlock, with locking, unlocking and jammed states |
+| Battery | Battery level in % (diagnostic) |
+
+Entities show as unavailable while the push connection to the Kevo cloud is
+down. The connection reconnects with backoff.
+
+## Options
+
+**Configure** on the integration lets you choose which locks to include.
+Devices for deselected locks are removed automatically.
+
+If Kevo stops accepting your password, Home Assistant shows a
+re-authentication prompt. Only the password is asked for again.
+
+## Upgrading from 1.x
+
+Upgrading keeps your existing config entry, entity IDs and history. The entry
+is migrated on first start. Two visible changes:
+
+- The lock entity's friendly name is now just the device name (for example
+  "Front Door" instead of "Front Door Lock"). Entity IDs don't change.
+- The battery sensor is now named "Battery" and marked as diagnostic.
+
+## Development
+
+```bash
+python3.14 -m venv .venv && . .venv/bin/activate
+pip install -r requirements_test.txt
+ruff check . && ruff format --check .
+mypy --strict --ignore-missing-imports custom_components/kevo_plus
+pytest
+```
+
+Tests use the official `pytest-homeassistant` package pinned to the same Home
+Assistant release.

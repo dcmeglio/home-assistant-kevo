@@ -1,0 +1,490 @@
+"""Tests for the Kevo cloud client (no network)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections import deque
+import json
+from typing import Any, Self
+from unittest.mock import MagicMock, patch
+import uuid
+
+import aiohttp
+import pytest
+from yarl import URL
+
+from custom_components.kevo_plus import api as kevo
+from custom_components.kevo_plus.api import (
+    KevoApi,
+    KevoAuthError,
+    KevoConnectionError,
+    KevoLock,
+    KevoPermissionError,
+)
+
+DEVICE = uuid.UUID("8f14e45f-ceea-467f-a0f6-6f1d3c4b5a69")
+
+
+def jwt(sub: str = "user-1") -> str:
+    """Build an unsigned JWT with a subject."""
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": sub}).encode()).decode()
+    return f"e30.{payload.rstrip('=')}.sig"
+
+
+TOKENS = {
+    "access_token": "access",
+    "refresh_token": "refresh",
+    "expires_in": 3600,
+    "id_token": jwt(),
+}
+LOGIN_PAGE = (
+    '<input name="__RequestVerificationToken" type="hidden" value="rvt" />\n'
+    '<input type="hidden" name="SerializedClient" value="a&amp;b" />'
+)
+
+
+class FakeResponse:
+    """Minimal aiohttp response stand-in."""
+
+    def __init__(
+        self, status: int = 200, body: Any = "", headers: dict[str, str] | None = None
+    ) -> None:
+        """Store the scripted reply."""
+        self.status = status
+        self.headers = headers or {}
+        self._body = body if isinstance(body, str) else json.dumps(body)
+
+    async def text(self) -> str:
+        """Return the body."""
+        return self._body
+
+    async def __aenter__(self) -> Self:
+        """Enter the context."""
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        """Exit the context."""
+
+
+class FakeSession:
+    """Replays scripted responses and records requests."""
+
+    def __init__(self, *responses: FakeResponse | Exception) -> None:
+        """Queue responses in order."""
+        self.responses: deque[FakeResponse | Exception] = deque(responses)
+        self.requests: list[tuple[str, str, dict[str, Any]]] = []
+
+    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        """Return the next scripted response."""
+        self.requests.append((method, url, kwargs))
+        item = self.responses.popleft()
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def nonce() -> FakeResponse:
+    """Server nonce reply."""
+    return FakeResponse(200, "", {"x-unikey-nonce": base64.b64encode(b"n").decode()})
+
+
+def login_script(final_login: FakeResponse | None = None) -> list[FakeResponse]:
+    """Responses for a successful login."""
+    return [
+        FakeResponse(302, "", {"Location": "/account/login?ReturnUrl=x"}),
+        FakeResponse(200, LOGIN_PAGE),
+        final_login or FakeResponse(302, "", {"Location": "/connect/authorize/cb"}),
+        FakeResponse(
+            302, "", {"Location": "https://mykevo.com/#/token?code=abc&state=s"}
+        ),
+        FakeResponse(200, TOKENS),
+    ]
+
+
+async def logged_in(*extra: FakeResponse | Exception) -> tuple[KevoApi, FakeSession]:
+    """Return a client that has completed login, then serves ``extra``."""
+    session = FakeSession(*login_script(), *extra)
+    client = KevoApi(session, DEVICE)  # type: ignore[arg-type]
+    await client.login("me@example.com", "pw")
+    return client, session
+
+
+async def test_login_happy_path() -> None:
+    """Login walks the redirect chain and stores tokens and user id."""
+    client, session = await logged_in()
+    assert client.user_id == "user-1"
+    methods = [(m, u.split("?")[0]) for m, u, _ in session.requests]
+    assert methods == [
+        ("GET", f"{kevo.LOGIN_URL_BASE}/connect/authorize"),
+        ("GET", f"{kevo.LOGIN_URL_BASE}/account/login"),
+        ("POST", f"{kevo.LOGIN_URL_BASE}/account/login"),
+        ("GET", f"{kevo.LOGIN_URL_BASE}/connect/authorize/cb"),
+        ("POST", f"{kevo.LOGIN_URL_BASE}/connect/token"),
+    ]
+    form = session.requests[2][2]["data"]
+    assert form["SerializedClient"] == "a&b"
+    assert form["__RequestVerificationToken"] == "rvt"
+    assert session.requests[4][2]["data"]["code"] == "abc"
+    assert all(kw["allow_redirects"] is False for _, _, kw in session.requests)
+
+
+@pytest.mark.parametrize(
+    "final",
+    [
+        FakeResponse(302, "", {"Location": kevo.INVALID_LOGIN_URL}),
+        FakeResponse(200, "<form>login again</form>"),
+    ],
+)
+async def test_login_invalid_credentials(final: FakeResponse) -> None:
+    """Rejected credentials raise KevoAuthError."""
+    session = FakeSession(*login_script(final)[:3])
+    with pytest.raises(KevoAuthError):
+        await KevoApi(session, DEVICE).login("me", "bad")  # type: ignore[arg-type]
+
+
+async def test_login_page_changed() -> None:
+    """An unrecognised login page is a connection error, not a crash."""
+    session = FakeSession(login_script()[0], FakeResponse(200, "<html></html>"))
+    with pytest.raises(KevoConnectionError):
+        await KevoApi(session, DEVICE).login("me", "pw")  # type: ignore[arg-type]
+
+
+async def test_network_error_is_wrapped() -> None:
+    """aiohttp and timeout errors become KevoConnectionError."""
+    for err in (aiohttp.ClientConnectionError("boom"), TimeoutError()):
+        session = FakeSession(err)
+        with pytest.raises(KevoConnectionError):
+            await KevoApi(session, DEVICE).login("me", "pw")  # type: ignore[arg-type]
+
+
+async def test_get_locks_parses_states() -> None:
+    """REST lock list is parsed, including jam states."""
+    body = {
+        "locks": [
+            {"id": "a", "name": "A", "boltState": "Locked", "batteryLevel": 90},
+            {"id": "b", "name": "B", "boltState": "UnlockedBoltJam"},
+            {"id": "c", "name": "C", "boltState": "LockedBoltJam"},
+        ]
+    }
+    client, session = await logged_in(nonce(), FakeResponse(200, body))
+    locks = await client.get_locks()
+    assert [(lk.lock_id, lk.is_locked, lk.is_jammed) for lk in locks] == [
+        ("a", True, False),
+        ("b", False, True),
+        ("c", True, True),
+    ]
+    assert locks[0].battery_level == 90
+    method, url, kwargs = session.requests[-1]
+    assert (method, url) == ("GET", f"{kevo.API_URL_BASE}/api/v2/users/user-1/locks")
+    assert kwargs["headers"]["Authorization"] == "Bearer access"
+
+
+async def test_403_refreshes_token_then_succeeds() -> None:
+    """A 403 triggers one forced token refresh and a retry."""
+    refreshed = {**TOKENS, "access_token": "access2"}
+    client, session = await logged_in(
+        nonce(),
+        FakeResponse(403),
+        FakeResponse(200, refreshed),
+        nonce(),
+        FakeResponse(200, {}),
+    )
+    await client.lock("a")
+    _method, url, kwargs = session.requests[-1]
+    assert url.endswith("/locks/a/commands")
+    assert kwargs["json"] == {"command": kevo.BOLT_LOCKED}
+    assert kwargs["headers"]["Authorization"] == "Bearer access2"
+
+
+async def test_403_twice_is_auth_error() -> None:
+    """Still forbidden after a refresh means credentials are bad."""
+    client, _ = await logged_in(
+        nonce(),
+        FakeResponse(403),
+        FakeResponse(200, TOKENS),
+        nonce(),
+        FakeResponse(403),
+    )
+    with pytest.raises(KevoAuthError):
+        await client.unlock("a")
+
+
+async def test_401_is_permission_error() -> None:
+    """401 means the account lacks rights on the lock."""
+    client, _ = await logged_in(nonce(), FakeResponse(401))
+    with pytest.raises(KevoPermissionError):
+        await client.unlock("a")
+
+
+async def test_expired_refresh_token_is_auth_error() -> None:
+    """A rejected refresh token raises KevoAuthError."""
+    client, _ = await logged_in(FakeResponse(400, {"error": "invalid_grant"}))
+    client._expires_at = 0
+    with pytest.raises(KevoAuthError):
+        await client.lock("a")
+
+
+async def test_not_logged_in() -> None:
+    """Calls before login raise KevoAuthError."""
+    with pytest.raises(KevoAuthError):
+        await KevoApi(FakeSession(), DEVICE).get_locks()  # type: ignore[arg-type]
+
+
+def _client_with_lock() -> tuple[KevoApi, KevoLock, list[KevoLock]]:
+    client = KevoApi(MagicMock(), DEVICE)
+    lock = KevoLock("a", "A", None, None, 50, False, False)
+    client._locks = {"a": lock}
+    seen: list[KevoLock] = []
+    client.register_lock_callback(seen.append)
+    return client, lock, seen
+
+
+def _msg(**data: Any) -> str:
+    return json.dumps({"messageType": "LockStatus", "messageData": data})
+
+
+@pytest.mark.parametrize(
+    ("bolt", "locked", "jammed"),
+    [
+        (kevo.BOLT_LOCKED, True, False),
+        (kevo.BOLT_UNLOCKED, False, False),
+        (kevo.BOLT_LOCKED_JAMMED, True, True),
+        (kevo.BOLT_UNLOCKED_JAMMED, False, True),
+        (kevo.BOLT_JAMMED, False, True),  # keeps previous locked value
+        (99, None, None),
+    ],
+)
+def test_process_message_bolt_states(
+    bolt: int, locked: bool | None, jammed: bool | None
+) -> None:
+    """Websocket bolt states map onto the lock."""
+    client, lock, seen = _client_with_lock()
+    client.process_message(_msg(lockId="a", boltState=bolt, batteryLevel=40))
+    assert (lock.is_locked, lock.is_jammed, lock.battery_level) == (
+        locked,
+        jammed,
+        40,
+    )
+    assert seen == [lock]
+
+
+def test_process_message_command_progress() -> None:
+    """Command status drives locking/unlocking flags."""
+    client, lock, _ = _client_with_lock()
+    client.process_message(
+        _msg(
+            lockId="a",
+            boltState=kevo.BOLT_UNLOCKED,
+            command={"status": kevo.COMMAND_PROCESSING, "type": kevo.BOLT_LOCKED},
+        )
+    )
+    assert (lock.is_locking, lock.is_unlocking) == (True, False)
+    client.process_message(
+        _msg(
+            lockId="a",
+            boltState=kevo.BOLT_LOCKED,
+            command={"status": kevo.COMMAND_COMPLETE, "type": kevo.BOLT_LOCKED},
+        )
+    )
+    assert (lock.is_locking, lock.is_unlocking, lock.is_locked) == (False, False, True)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "not json",
+        json.dumps(["list"]),
+        json.dumps({"messageType": "Other"}),
+        _msg(lockId="unknown", boltState=kevo.BOLT_LOCKED),
+    ],
+)
+def test_process_message_ignored(message: str) -> None:
+    """Irrelevant or malformed messages are ignored without callbacks."""
+    client, lock, seen = _client_with_lock()
+    client.process_message(message)
+    assert seen == []
+    assert lock.is_locked is False
+
+
+def test_callback_unsubscribe() -> None:
+    """Unsubscribing stops callbacks."""
+    client, _, seen = _client_with_lock()
+    client._lock_callbacks.clear()
+    unsub = client.register_lock_callback(seen.append)
+    unsub()
+    client.process_message(_msg(lockId="a", boltState=kevo.BOLT_LOCKED))
+    assert seen == []
+
+
+def _legacy_certificate(device_id: str, now: int, rand: list[int]) -> str:
+    """Reference implementation copied from aiokevoplus 4.3.0."""
+
+    def int_val(v: int) -> list[int]:
+        return [(v >> (8 * i)) & 255 for i in range(4)]
+
+    def short_val(v: int) -> list[int]:
+        return [(v >> (8 * i)) & 255 for i in range(2)]
+
+    def uuid_to_bytes(guid: str) -> list[int]:
+        import re  # noqa: PLC0415
+
+        out: list[int] = []
+        for i, part in enumerate(guid.split("-")):
+            pieces = re.findall(".{1,2}", part)
+            if i < 3:
+                pieces = list(reversed(pieces))
+            out.extend(int(p, 16) for p in pieces)
+        return list(reversed(out))
+
+    def enc(tag: int, arr: list[int]) -> list[int]:
+        return [tag, *short_val(len(arr)), *arr]
+
+    s = [17, 1, 0, 1, 19, 1, 0, 1, 16, 1, 0, 48]
+    s += enc(18, int_val(1)) + enc(20, int_val(now)) + enc(21, int_val(now))
+    s += [*enc(22, int_val(now + 86400)), 48, 1, 0, 6]
+    s += enc(49, uuid_to_bytes("00000000-0000-0000-0000-000000000000"))
+    s += enc(50, uuid_to_bytes(device_id))
+    s += enc(53, rand[:32]) + enc(54, rand[32:])
+    return base64.b64encode(bytearray(s)).decode()
+
+
+def test_certificate_matches_legacy_library() -> None:
+    """The device certificate is byte-identical to aiokevoplus's."""
+    rand = list(range(64))
+    ours = kevo.generate_device_certificate(
+        DEVICE, 1_700_000_000, bytes(rand[:32]), bytes(rand[32:])
+    )
+    assert ours == _legacy_certificate(str(DEVICE), 1_700_000_000, rand)
+
+
+def test_pkce_pair() -> None:
+    """PKCE challenge is the S256 of the verifier."""
+    import hashlib  # noqa: PLC0415
+
+    verifier, challenge = kevo.generate_pkce_pair()
+    assert 43 <= len(verifier) <= 128
+    expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+    assert challenge == expected.decode().rstrip("=")
+
+
+@pytest.mark.parametrize("token", ["nodots", "a.!!!.c", f"a.{'e30'}.c"])
+def test_bad_jwt(token: str) -> None:
+    """Malformed identity tokens raise a connection error."""
+    with pytest.raises(KevoConnectionError):
+        kevo.decode_jwt_payload(token)
+
+
+async def test_websocket_url_is_signed_and_preencoded() -> None:
+    """The websocket URL carries the signed nonces without re-encoding."""
+    client, _ = await logged_in(nonce())
+    url = await client._websocket_url()
+    assert isinstance(url, URL)
+    raw = str(url)
+    assert raw.startswith(f"{kevo.WS_URL_BASE}/v3/web/user-1?Authorization=Bearer%20")
+    assert "X-unikey-request-verification=" in raw
+    assert "X-unikey-message-content-type=application%2Fjson&" in raw
+
+
+class FakeWs:
+    """Async-iterable websocket stand-in."""
+
+    def __init__(self, messages: list[aiohttp.WSMessage]) -> None:
+        """Store messages."""
+        self._messages = messages
+        self.closed = False
+
+    def __aiter__(self) -> FakeWs:
+        """Iterate messages."""
+        return self
+
+    async def __anext__(self) -> aiohttp.WSMessage:
+        """Return the next message."""
+        if not self._messages:
+            raise StopAsyncIteration
+        return self._messages.pop(0)
+
+    async def close(self) -> None:
+        """Close."""
+        self.closed = True
+
+    async def __aenter__(self) -> Self:
+        """Enter."""
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        """Exit."""
+
+
+async def test_run_websocket_processes_and_reconnects() -> None:
+    """Messages are applied; a dropped socket reconnects; close() stops."""
+    client, session = await logged_in(nonce(), nonce())
+    lock = KevoLock("a", "A", None, None, 50, False, False)
+    client._locks = {"a": lock}
+    states: list[bool] = []
+    client.register_connection_callback(states.append)
+    text = aiohttp.WSMessage(
+        aiohttp.WSMsgType.TEXT, _msg(lockId="a", boltState=kevo.BOLT_LOCKED), None
+    )
+    binary = aiohttp.WSMessage(
+        aiohttp.WSMsgType.BINARY,
+        _msg(lockId="a", batteryLevel=33, boltState=kevo.BOLT_LOCKED).encode(),
+        None,
+    )
+    closed = aiohttp.WSMessage(aiohttp.WSMsgType.CLOSED, None, None)
+    sockets = [FakeWs([text, binary, closed, text]), FakeWs([])]
+    connects = 0
+
+    def ws_connect(url: URL, **kwargs: Any) -> FakeWs:
+        nonlocal connects
+        connects += 1
+        assert kwargs["heartbeat"] == kevo.WS_HEARTBEAT
+        assert kwargs["headers"]["User-Agent"] == kevo.BROWSER_USER_AGENT
+        if connects == 2:
+            client._closing = True  # stop after the second session
+        return sockets.pop(0)
+
+    session.ws_connect = ws_connect  # type: ignore[attr-defined]
+    with patch.object(kevo.asyncio, "sleep") as sleep:
+        await client.run_websocket()
+    assert lock.is_locked is True
+    assert lock.battery_level == 33
+    assert connects == 2
+    assert states == [True, False, True, False]
+    sleep.assert_awaited_once_with(2)
+
+
+async def test_run_websocket_auth_failure_stops() -> None:
+    """If the refresh token dies the loop stops and reports it."""
+    client, _ = await logged_in(FakeResponse(401))
+    client._expires_at = 0
+    failed = asyncio.Event()
+    await client.run_websocket(failed.set)
+    assert failed.is_set()
+    assert client.connected is False
+
+
+async def test_run_websocket_backoff_is_capped() -> None:
+    """Connection failures back off exponentially up to the cap."""
+    client, session = await logged_in()
+    errors = [aiohttp.ClientConnectionError()] * 9
+    delays: list[float] = []
+
+    def ws_connect(url: URL, **kwargs: Any) -> FakeWs:
+        raise errors.pop()
+
+    async def fake_nonce() -> str:
+        return base64.b64encode(b"n").decode()
+
+    async def sleep(delay: float) -> None:
+        delays.append(delay)
+        if not errors:
+            client._closing = True
+
+    session.ws_connect = ws_connect  # type: ignore[attr-defined]
+    with (
+        patch.object(client, "_server_nonce", fake_nonce),
+        patch.object(kevo.asyncio, "sleep", sleep),
+    ):
+        await client.run_websocket()
+    assert delays == [2, 4, 8, 16, 32, 64, 128, 240, 240]

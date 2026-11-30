@@ -1,23 +1,79 @@
 {
-    "config": {
-        "abort": {
-            "invalid_auth": "Invalid authentication",
-            "cannot_connect": "Failed to connect",
-            "unknown": "Unexpected error"
+  "config": {
+    "step": {
+      "user": {
+        "title": "Sign in to Kevo",
+        "description": "Use the mykevo.com account that holds Admin eKeys for your locks.",
+        "data": {
+          "username": "Email",
+          "password": "Password"
         },
-        "error": {
-            "invalid_auth": "Invalid authentication",
-            "cannot_connect": "Failed to connect",
-            "unknown": "Unexpected error"
-        },
-        "step": {
-            "user": {
-                "description": "Login using your credentials from mykevo.com. You must opt into the new experience and the username/password used must have an Admin eKey for this to work.",
-                "data": {
-                    "password": "Password",
-                    "username": "Username"
-                }
-            }
+        "data_description": {
+          "username": "The email address you sign in to mykevo.com with.",
+          "password": "Your mykevo.com password."
         }
+      },
+      "locks": {
+        "title": "Choose locks",
+        "data": {
+          "locks": "Locks"
+        },
+        "data_description": {
+          "locks": "The locks to add to Home Assistant."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-enter your Kevo password",
+        "description": "The Kevo cloud no longer accepts the saved password for {username}.",
+        "data": {
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "Your current mykevo.com password."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the Kevo cloud.",
+      "invalid_auth": "Invalid email or password.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This Kevo account is already configured.",
+      "no_locks": "No locks were found on this Kevo account.",
+      "reauth_successful": "Re-authentication was successful.",
+      "wrong_account": "That password signs in to a different Kevo account."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Choose locks",
+        "data": {
+          "locks": "Locks"
+        },
+        "data_description": {
+          "locks": "The locks to add to Home Assistant. Deselected locks are removed."
+        }
+      }
+    },
+    "abort": {
+      "cannot_connect": "Failed to connect to the Kevo cloud.",
+      "invalid_auth": "Kevo rejected the saved credentials. Re-authenticate first."
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Failed to connect to the Kevo cloud."
+    },
+    "invalid_auth": {
+      "message": "Kevo rejected the saved credentials."
+    },
+    "lock_failed": {
+      "message": "Failed to lock {name}."
+    },
+    "unlock_failed": {
+      "message": "Failed to unlock {name}."
+    }
+  }
 }

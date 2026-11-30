@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.2
+
+### Changed
+- Credit the projects this integration builds on: the MIT license notice for
+  aiokevoplus / pykevoplus (cseelye) now ships with the Kevo client code, plus
+  a repository `THIRD_PARTY_NOTICES.md` and a README credits section.
+- CI: skip the Marketplace catalog's license check, which only applies to the
+  public catalog.
+
 ## 2.0.1
 
 ### Changed

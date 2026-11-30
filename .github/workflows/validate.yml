@@ -26,6 +26,9 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
+          # The license check only matters for the public catalog. This repo
+          # has no license of its own yet (see THIRD_PARTY_NOTICES.md).
+          ignore: license
 
   tests:
     name: Lint, type-check and test

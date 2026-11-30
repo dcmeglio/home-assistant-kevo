@@ -1,6 +1,33 @@
+# Portions of this module (UniKey endpoints and client constants, the login
+# flow, device certificate and websocket signing) are derived from
+# aiokevoplus / pykevoplus, used under the MIT License:
+#
+# MIT License
+#
+# Copyright (c) 2016 cseelye
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
 """Async client for the Kevo (UniKey) cloud API.
 
-This replaces the unmaintained ``aiokevoplus`` library. It talks to the same
+This replaces the unmaintained ``aiokevoplus`` library (see the license notice
+above and THIRD_PARTY_NOTICES.md in the repository). It talks to the same
 UniKey endpoints but uses a single aiohttp session supplied by Home Assistant,
 so TLS contexts are never built inside the event loop and connections are
 reused instead of leaked. It has no third-party dependencies beyond aiohttp,

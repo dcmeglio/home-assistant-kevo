@@ -86,6 +86,12 @@ is migrated on first start. Two visible changes:
   "Front Door" instead of "Front Door Lock"). Entity IDs don't change.
 - The battery sensor is now named "Battery" and marked as diagnostic.
 
+## Credits
+
+Based on [dcmeglio/home-assistant-kevo](https://github.com/dcmeglio/home-assistant-kevo).
+The Kevo cloud client is derived from aiokevoplus / pykevoplus by cseelye and
+Dominick Meglio (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 <!-- ha-marketplace:exclude-start -->
 ## Development
 

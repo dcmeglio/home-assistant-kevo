@@ -18,6 +18,7 @@ import hmac
 import html
 import json
 import logging
+import math
 import re
 import secrets
 import time
@@ -263,6 +264,7 @@ class KevoApi:
         self._expires_at = 0.0
         self._user_id: str | None = None
         self._token_lock = asyncio.Lock()
+        self._fetch_lock = asyncio.Lock()
         self._locks: dict[str, KevoLock] = {}
         # Count of websocket pushes applied per lock (see get_locks).
         self._push_revisions: dict[str, int] = {}
@@ -334,6 +336,9 @@ class KevoApi:
         except (KeyError, TypeError, ValueError) as err:
             raise KevoConnectionError("Incomplete token response") from err
         user_id = decode_jwt_payload(id_token)["sub"] if id_token else self._user_id
+        if refresh and self._user_id is not None and user_id != self._user_id:
+            # A refreshed session must stay bound to the same account.
+            raise KevoAuthError("Token refresh returned a different account")
         self._access_token = access_token
         self._expires_at = expires_at
         self._refresh_token = refresh_token
@@ -502,6 +507,12 @@ class KevoApi:
         websocket push while the request was in flight keeps the pushed
         state: the REST snapshot may predate it.
         """
+        # One fetch at a time, so an older snapshot can never land after a
+        # newer one (e.g. options flow and reconnect refreshing together).
+        async with self._fetch_lock:
+            return await self._fetch_locks()
+
+    async def _fetch_locks(self) -> list[KevoLock]:
         revisions = dict(self._push_revisions)
         data = await self._api_request("GET", f"/api/v2/users/{self._user_id}/locks")
         try:
@@ -593,7 +604,13 @@ class KevoApi:
     # ------------------------------------------------------------- websocket
 
     def process_message(self, message: str) -> None:
-        """Apply a websocket message to the cached lock state."""
+        """Apply a websocket message; a bad message never ends the connection."""
+        try:
+            self._process_message(message)
+        except Exception:
+            _LOGGER.exception("Ignoring Kevo websocket message that failed to apply")
+
+    def _process_message(self, message: str) -> None:
         try:
             data = json.loads(message)
         except ValueError:
@@ -610,8 +627,12 @@ class KevoApi:
             return
 
         battery = body.get("batteryLevel")
-        if isinstance(battery, (int, float)) and not isinstance(battery, bool):
-            lock.battery_level = int(battery)
+        if (
+            isinstance(battery, (int, float))
+            and not isinstance(battery, bool)
+            and math.isfinite(battery)
+        ):
+            lock.battery_level = max(0, min(100, int(battery)))
         if "boltState" in body:  # absent: position unchanged
             bolt = body["boltState"]
             valid = isinstance(bolt, int) and not isinstance(bolt, bool)

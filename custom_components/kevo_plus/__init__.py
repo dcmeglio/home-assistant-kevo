@@ -59,6 +59,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: KevoConfigEntry) -> bool
 
     if entry.unique_id is None and api.user_id:
         hass.config_entries.async_update_entry(entry, unique_id=api.user_id)
+    elif entry.unique_id is not None and api.user_id != entry.unique_id:
+        # The saved credentials now sign in to a different Kevo account.
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN, translation_key="wrong_account"
+        )
 
     wanted = selected_lock_ids(entry)
     locks = [lock for lock in all_locks if lock.lock_id in wanted]

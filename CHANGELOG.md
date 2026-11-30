@@ -28,8 +28,12 @@ Rewrite for Home Assistant 2026.11.
   entities become available. If that refresh fails, entities stay unavailable
   and it is retried with backoff, instead of showing old state.
 - A lock the Kevo cloud stops listing shows as unavailable until it returns.
-- Unexpected websocket message shapes are ignored instead of stopping push
-  updates.
+- Unexpected websocket message shapes or values (including non-finite battery
+  levels) are ignored instead of stopping push updates.
+- Lock state refreshes run one at a time, so an older snapshot can't
+  overwrite a newer one.
+- If saved credentials or a token refresh ever sign in to a different Kevo
+  account, the integration asks you to re-authenticate.
 - Entities never come back as available after the integration is unloaded.
 - Devices are only removed when you deselect a lock in Configure, never because
   a lock was missing from one cloud response.

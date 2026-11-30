@@ -277,3 +277,19 @@ async def test_diagnostics_when_setup_failed(
     diag = await async_get_config_entry_diagnostics(hass, mock_config_entry)
     assert diag["entry"]["data"]["password"] == "**REDACTED**"
     assert "locks" not in diag
+
+
+async def test_setup_for_a_different_account_starts_reauth(
+    hass: HomeAssistant, mock_api: ApiMocks, mock_config_entry: MockConfigEntry
+) -> None:
+    """Saved credentials that now sign in to another account need reauth."""
+
+    async def other_login(api, username, password):  # type: ignore[no-untyped-def]
+        mock_api.instances.append(api)
+        api._user_id = "someone-else"
+
+    mock_api.login.side_effect = other_login
+    await _setup(hass, mock_config_entry)
+    assert mock_config_entry.state is ConfigEntryState.SETUP_ERROR
+    flows = hass.config_entries.flow.async_progress()
+    assert [f["context"]["source"] for f in flows] == [SOURCE_REAUTH]

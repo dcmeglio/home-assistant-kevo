@@ -912,3 +912,98 @@ def test_failing_listener_does_not_break_processing(
     client.process_message(_msg(lockId="a", boltState=kevo.BOLT_LOCKED))
     assert seen == [lock]
     assert "Error in Kevo lock update listener" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1e309", 50),  # json -> inf: rejected, previous value kept
+        ("-1e309", 50),
+        ("NaN", 50),
+        ("Infinity", 50),
+        ("150", 100),  # clamped to a valid percentage
+        ("-5", 0),
+        ("77.0", 77),
+    ],
+)
+def test_battery_values_are_finite_and_clamped(raw: str, expected: int) -> None:
+    """Non-finite battery values are ignored and later messages still apply."""
+    client, lock, _ = _client_with_lock()
+    message = (
+        '{"messageType": "LockStatus", "messageData": '
+        f'{{"lockId": "a", "batteryLevel": {raw}}}}}'
+    )
+    client.process_message(message)
+    assert lock.battery_level == expected
+    client.process_message(_msg(lockId="a", boltState=kevo.BOLT_LOCKED))
+    assert lock.is_locked is True
+
+
+def test_any_failure_applying_a_message_is_contained(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unexpected error while applying one message is logged, not raised."""
+    client, lock, seen = _client_with_lock()
+    with patch.object(kevo, "_apply_bolt_state", side_effect=ValueError("bug")):
+        client.process_message(_msg(lockId="a", boltState=kevo.BOLT_LOCKED))
+    assert "failed to apply" in caplog.text
+    client.process_message(_msg(lockId="a", boltState=kevo.BOLT_LOCKED))
+    assert lock.is_locked is True
+    assert seen == [lock]
+
+
+class DelayedResponse(FakeResponse):
+    """A response whose body is only available once ``release`` is set."""
+
+    def __init__(self, release: asyncio.Event, body: Any) -> None:
+        """Store the gate."""
+        super().__init__(200, body)
+        self._release = release
+
+    async def text(self) -> str:
+        """Wait for the gate."""
+        await self._release.wait()
+        return await super().text()
+
+
+async def test_concurrent_fetches_apply_in_request_order() -> None:
+    """An older snapshot can't land after a newer one.
+
+    Fetch 1 (older: locked) is slow; fetch 2 (newer: unlocked) starts while
+    it is in flight. The newer snapshot must be the one that sticks.
+    """
+    release = asyncio.Event()
+    older = DelayedResponse(
+        release, {"locks": [{"id": "a", "name": "A", "boltState": "Locked"}]}
+    )
+    newer = snap("Unlocked")
+    client = connected_client(RoutedSession([older, newer], []))
+    lock = KevoLock("a", "A", None, None, 50, None, False)
+    client._locks = {"a": lock}
+
+    first = asyncio.create_task(client.get_locks())
+    await asyncio.sleep(0)
+    second = asyncio.create_task(client.get_locks())
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(first, second)
+    assert lock.is_locked is False
+
+
+async def test_refresh_for_a_different_account_is_rejected() -> None:
+    """A refreshed token for another account raises and stores nothing."""
+    other = {
+        "access_token": "a2",
+        "refresh_token": "r2",
+        "expires_in": 3600,
+        "id_token": jwt("someone-else"),
+    }
+    client, _ = await logged_in(FakeResponse(200, other))
+    client._expires_at = 0
+    with pytest.raises(KevoAuthError):
+        await client._ensure_token()
+    assert (client._access_token, client._refresh_token, client.user_id) == (
+        "access",
+        "refresh",
+        "user-1",
+    )

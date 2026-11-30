@@ -74,6 +74,9 @@
     },
     "unlock_failed": {
       "message": "Failed to unlock {name}."
+    },
+    "wrong_account": {
+      "message": "The saved credentials sign in to a different Kevo account."
     }
   }
 }

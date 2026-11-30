@@ -34,4 +34,8 @@ Rewrite for Home Assistant 2026.11.
   deleted from the UI.
 - Diagnostics download with credentials redacted (also works when setup failed).
 - Translated error messages for failed lock/unlock commands.
-- Tests (98% coverage), hassfest, HACS and lint/type-check CI.
+- Published for the Home Assistant Marketplace: brand images in the
+  integration's `brand/` folder, finished translations only (no
+  `strings.json`), manifest categories, and My Home Assistant buttons.
+- Tests (98% coverage), hassfest, Marketplace (HACS action) and lint/type-check
+  CI.

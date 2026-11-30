@@ -1,15 +1,20 @@
 {
   "domain": "kevo_plus",
   "name": "Kevo Plus",
-  "categories": ["security_safety.locks_access"],
-  "codeowners": ["@AnthonyBe"],
+  "categories": [
+    "security_safety.locks_access"
+  ],
+  "codeowners": [
+    "@AnthonyBe"
+  ],
   "config_flow": true,
-  "connectivity": ["cloud"],
+  "connectivity": [
+    "cloud"
+  ],
   "documentation": "https://github.com/AnthonyBe/home-assistant-kevo",
   "integration_type": "hub",
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/AnthonyBe/home-assistant-kevo/issues",
-  "loggers": ["custom_components.kevo_plus"],
   "requirements": [],
   "version": "2.0.0"
 }

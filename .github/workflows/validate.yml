@@ -18,15 +18,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: home-assistant/actions/hassfest@master
 
-  hacs:
-    name: HACS
+  marketplace:
+    # The Marketplace's catalog checks still run through the HACS action.
+    name: Marketplace (HACS action)
     runs-on: ubuntu-latest
     steps:
       - uses: hacs/action@main
         with:
           category: integration
-          # Brand assets live in home-assistant/brands; not submitted yet.
-          ignore: brands
 
   tests:
     name: Lint, type-check and test

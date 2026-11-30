@@ -1,6 +1,8 @@
 # Kevo Plus for Home Assistant
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/integration)
+[![Open in the Marketplace](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=AnthonyBe&repository=home-assistant-kevo&category=integration)
+[![Add the integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=kevo_plus)
+
 [![Validate](https://github.com/AnthonyBe/home-assistant-kevo/actions/workflows/validate.yml/badge.svg)](https://github.com/AnthonyBe/home-assistant-kevo/actions/workflows/validate.yml)
 
 Control Kwikset / Baldwin Kevo smart locks through the Kevo Plus cloud.
@@ -21,10 +23,25 @@ warnings that the old `aiokevoplus` library caused.
 
 ## Install
 
-1. In HACS, add `https://github.com/AnthonyBe/home-assistant-kevo` as a custom
-   repository (type: Integration) and install **Kevo Plus**.
-2. Restart Home Assistant.
-3. Go to **Settings → Devices & services → Add integration → Kevo Plus**.
+Kevo Plus is a community integration, installed from the Home Assistant
+Marketplace (**Settings → Marketplace**, built in since 2026.11; it replaces
+HACS).
+
+1. Use the **Open in the Marketplace** button above, or in the Marketplace
+   choose **Add from link** and enter
+   `https://github.com/AnthonyBe/home-assistant-kevo`. (Adding a repository
+   from a link needs the Marketplace's GitHub connection.)
+2. Install **Kevo Plus**. A new install can be set up straight away; updates
+   need a restart, which the Marketplace offers through a repair.
+3. Use the **Add the integration** button above, or go to **Settings →
+   Devices & services → Add integration → Kevo Plus**.
+
+### Coming from dcmeglio/home-assistant-kevo
+
+Both repositories install the `kevo_plus` domain, and the Marketplace allows
+only one repository per domain. In the Marketplace, remove the old
+`dcmeglio/home-assistant-kevo` entry first, then add this one and restart.
+Your config entry, entities and history stay; see "Upgrading from 1.x".
 
 ## Entities
 
@@ -55,6 +72,7 @@ is migrated on first start. Two visible changes:
   "Front Door" instead of "Front Door Lock"). Entity IDs don't change.
 - The battery sensor is now named "Battery" and marked as diagnostic.
 
+<!-- ha-marketplace:exclude-start -->
 ## Development
 
 ```bash
@@ -67,3 +85,4 @@ pytest
 
 Tests use the official `pytest-homeassistant` package pinned to the same Home
 Assistant release.
+<!-- ha-marketplace:exclude-end -->

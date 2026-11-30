@@ -154,6 +154,18 @@ async def test_availability_follows_websocket(
     assert hass.states.get(FRONT_LOCK).state == LockState.LOCKED
 
 
+async def test_lock_dropped_by_cloud_is_unavailable(
+    hass: HomeAssistant, loaded: ApiMocks
+) -> None:
+    """A lock missing from a refresh goes unavailable; others are unaffected."""
+    loaded.locks = [lk for lk in loaded.locks if lk.lock_id != BACK]
+    await loaded.api.get_locks()
+    await hass.async_block_till_done()
+    assert hass.states.get(BACK_LOCK).state == STATE_UNAVAILABLE
+    assert hass.states.get("sensor.back_door_battery").state == STATE_UNAVAILABLE
+    assert hass.states.get(FRONT_LOCK).state == LockState.LOCKED
+
+
 async def test_diagnostics_redacts_credentials(
     hass: HomeAssistant, loaded: ApiMocks, mock_config_entry: MockConfigEntry
 ) -> None:

@@ -31,8 +31,8 @@ class KevoEntity(Entity):
 
     @property
     def available(self) -> bool:
-        """Entities are available while the push connection is up."""
-        return self._api.connected
+        """Available while the push connection is up and the lock is listed."""
+        return self._api.connected and self._lock.available
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to push updates."""

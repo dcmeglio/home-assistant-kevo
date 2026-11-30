@@ -24,8 +24,12 @@ Rewrite for Home Assistant 2026.11.
   changes missed during the outage are picked up.
 - A websocket push that arrives while lock state is being fetched is no
   longer overwritten by the (older) fetched state.
-- If refreshing lock state after a reconnect fails, entities stay unavailable
-  and the refresh is retried with backoff, instead of showing old state.
+- Lock state is refreshed every time the push connection (re)connects, before
+  entities become available. If that refresh fails, entities stay unavailable
+  and it is retried with backoff, instead of showing old state.
+- A lock the Kevo cloud stops listing shows as unavailable until it returns.
+- Unexpected websocket message shapes are ignored instead of stopping push
+  updates.
 - Entities never come back as available after the integration is unloaded.
 - Devices are only removed when you deselect a lock in Configure, never because
   a lock was missing from one cloud response.

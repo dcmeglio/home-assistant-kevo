@@ -95,6 +95,8 @@ class KevoLock:
     is_jammed: bool | None
     is_locking: bool = False
     is_unlocking: bool = False
+    # False when the latest REST snapshot no longer lists this lock.
+    available: bool = True
 
     def update_from(self, other: KevoLock, *, include_state: bool = True) -> None:
         """Copy a freshly fetched lock into this object, keeping its identity.
@@ -518,16 +520,28 @@ class KevoApi:
             ) != revisions.get(new.lock_id, 0)
             before = current.state_key()
             current.update_from(new, include_state=not pushed_meanwhile)
+            current.available = True
             if current.state_key() != before:
                 changed.append(current)
             locks.append(current)
+        # Locks we know about that the snapshot no longer lists: their state
+        # can't be trusted, so mark them unavailable until they reappear.
+        listed = {new.lock_id for new in fetched}
+        for lock_id, lock in self._locks.items():
+            if lock_id not in listed and lock.available:
+                lock.available = False
+                changed.append(lock)
         for lock in changed:
             self._notify(lock)
         return locks
 
     def _notify(self, lock: KevoLock) -> None:
         for callback in list(self._lock_callbacks):
-            callback(lock)
+            try:
+                callback(lock)
+            except Exception:
+                # A failing listener must not end the push connection.
+                _LOGGER.exception("Error in Kevo lock update listener")
 
     async def _send_command(self, lock_id: str, command: int) -> None:
         await self._api_request(
@@ -587,15 +601,23 @@ class KevoApi:
             return
         if not isinstance(data, dict) or data.get("messageType") != "LockStatus":
             return
-        body = data.get("messageData") or {}
+        body = data.get("messageData")
+        if not isinstance(body, dict):
+            _LOGGER.debug("Ignoring LockStatus message without an object body")
+            return
         lock = self._locks.get(str(body.get("lockId")))
         if lock is None:
             return
 
-        if "batteryLevel" in body:
-            lock.battery_level = body["batteryLevel"]
-        _apply_bolt_state(lock, body.get("boltState"))
-        if command := body.get("command"):
+        battery = body.get("batteryLevel")
+        if isinstance(battery, (int, float)) and not isinstance(battery, bool):
+            lock.battery_level = int(battery)
+        if "boltState" in body:  # absent: position unchanged
+            bolt = body["boltState"]
+            valid = isinstance(bolt, int) and not isinstance(bolt, bool)
+            _apply_bolt_state(lock, bolt if valid else None)
+        command = body.get("command")
+        if isinstance(command, dict):
             _apply_command_state(lock, command)
 
         self._push_revisions[lock.lock_id] = (
@@ -628,11 +650,11 @@ class KevoApi:
         ) as ws:
             self._ws = ws
             _LOGGER.debug("Connected to Kevo websocket")
-            if self._was_connected:
-                # Events during the outage were missed: resync before marking
-                # entities available. A failure (KevoError) ends this session,
-                # so entities stay unavailable and the backoff retries both.
-                await self.get_locks()
+            # Events may have been missed since the last snapshot (setup, or
+            # before an outage), so refresh state before marking entities
+            # available. A failure (KevoError) ends this session: entities
+            # stay unavailable and the backoff retries both.
+            await self.get_locks()
             if self._closing:
                 return
             self._set_connected(True)

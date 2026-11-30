@@ -99,16 +99,16 @@ class KevoLock:
     # False when the latest REST snapshot no longer lists this lock.
     available: bool = True
 
-    def update_from(self, other: KevoLock, *, include_state: bool = True) -> None:
+    def update_from(
+        self, other: KevoLock, *, keep: frozenset[str] = frozenset()
+    ) -> None:
         """Copy a freshly fetched lock into this object, keeping its identity.
 
-        With include_state=False only descriptive fields (name, firmware,
-        brand) are copied, so newer pushed state is not overwritten.
+        Fields named in ``keep`` are left alone (they were pushed more
+        recently than the fetched snapshot was taken).
         """
         for field in fields(self):
-            if field.name == "lock_id":
-                continue
-            if include_state or field.name in _DESCRIPTIVE_FIELDS:
+            if field.name != "lock_id" and field.name not in keep:
                 setattr(self, field.name, getattr(other, field.name))
 
     def state_key(self) -> tuple[Any, ...]:
@@ -135,6 +135,9 @@ class KevoLock:
 
 
 _DESCRIPTIVE_FIELDS = frozenset({"name", "firmware", "brand"})
+# Field groups a websocket push can set independently.
+POSITION_FIELDS = frozenset({"is_locked", "is_jammed", "is_locking", "is_unlocking"})
+BATTERY_FIELDS = frozenset({"battery_level"})
 
 # REST boltState -> is_locked. A plain "BoltJam" (or a missing/unknown state)
 # says nothing about the bolt position, so it maps to None (unknown).
@@ -266,8 +269,10 @@ class KevoApi:
         self._token_lock = asyncio.Lock()
         self._fetch_lock = asyncio.Lock()
         self._locks: dict[str, KevoLock] = {}
-        # Count of websocket pushes applied per lock (see get_locks).
-        self._push_revisions: dict[str, int] = {}
+        # Per lock and field group: count of websocket pushes that set it.
+        # get_locks() keeps any group pushed while its request was in flight.
+        self._push_revisions: dict[tuple[str, frozenset[str]], int] = {}
+        self._lock_added_callbacks: list[Callable[[KevoLock], None]] = []
         self._lock_callbacks: list[Callable[[KevoLock], None]] = []
         self._connection_callbacks: list[Callable[[bool], None]] = []
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -521,16 +526,23 @@ class KevoApi:
             raise KevoConnectionError("Unexpected locks response") from err
         locks: list[KevoLock] = []
         changed: list[KevoLock] = []
+        added: list[KevoLock] = []
         for new in fetched:
             if (current := self._locks.get(new.lock_id)) is None:
                 self._locks[new.lock_id] = new
                 locks.append(new)
+                added.append(new)
                 continue
-            pushed_meanwhile = self._push_revisions.get(
-                new.lock_id, 0
-            ) != revisions.get(new.lock_id, 0)
+            keep = frozenset().union(
+                *(
+                    group
+                    for group in (POSITION_FIELDS, BATTERY_FIELDS)
+                    if self._push_revisions.get((new.lock_id, group), 0)
+                    != revisions.get((new.lock_id, group), 0)
+                )
+            )
             before = current.state_key()
-            current.update_from(new, include_state=not pushed_meanwhile)
+            current.update_from(new, keep=keep)
             current.available = True
             if current.state_key() != before:
                 changed.append(current)
@@ -544,7 +556,14 @@ class KevoApi:
                 changed.append(lock)
         for lock in changed:
             self._notify(lock)
+        for lock in added:
+            for callback in list(self._lock_added_callbacks):
+                callback(lock)
         return locks
+
+    def _bump(self, lock: KevoLock, group: frozenset[str]) -> None:
+        key = (lock.lock_id, group)
+        self._push_revisions[key] = self._push_revisions.get(key, 0) + 1
 
     def _notify(self, lock: KevoLock) -> None:
         for callback in list(self._lock_callbacks):
@@ -577,6 +596,13 @@ class KevoApi:
         """Register a callback for lock state pushes; returns an unsubscriber."""
         self._lock_callbacks.append(callback)
         return lambda: self._lock_callbacks.remove(callback)
+
+    def register_lock_added_callback(
+        self, callback: Callable[[KevoLock], None]
+    ) -> Callable[[], None]:
+        """Register a callback for locks first seen by a later get_locks()."""
+        self._lock_added_callbacks.append(callback)
+        return lambda: self._lock_added_callbacks.remove(callback)
 
     def register_connection_callback(
         self, callback: Callable[[bool], None]
@@ -633,17 +659,17 @@ class KevoApi:
             and math.isfinite(battery)
         ):
             lock.battery_level = max(0, min(100, int(battery)))
+            self._bump(lock, BATTERY_FIELDS)
         if "boltState" in body:  # absent: position unchanged
             bolt = body["boltState"]
             valid = isinstance(bolt, int) and not isinstance(bolt, bool)
             _apply_bolt_state(lock, bolt if valid else None)
+            self._bump(lock, POSITION_FIELDS)
         command = body.get("command")
         if isinstance(command, dict):
             _apply_command_state(lock, command)
+            self._bump(lock, POSITION_FIELDS)
 
-        self._push_revisions[lock.lock_id] = (
-            self._push_revisions.get(lock.lock_id, 0) + 1
-        )
         self._notify(lock)
 
     async def _websocket_url(self) -> URL:

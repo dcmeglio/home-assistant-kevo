@@ -27,6 +27,11 @@ async def async_setup_entry(
     """Set up Kevo locks."""
     data = entry.runtime_data
     async_add_entities(KevoLockEntity(entry, lock) for lock in data.locks)
+    entry.async_on_unload(
+        data.track_new_locks(
+            lambda lock: async_add_entities([KevoLockEntity(entry, lock)])
+        )
+    )
 
 
 class KevoLockEntity(KevoEntity, LockEntity):

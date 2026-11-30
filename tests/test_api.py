@@ -1007,3 +1007,56 @@ async def test_refresh_for_a_different_account_is_rejected() -> None:
         "refresh",
         "user-1",
     )
+
+
+@pytest.mark.parametrize(
+    ("push", "expected"),
+    [
+        # Battery-only push: REST position applies, pushed battery kept.
+        ({"batteryLevel": 11}, (False, 11)),
+        # Position-only push: pushed position kept, REST battery applies.
+        ({"boltState": kevo.BOLT_LOCKED}, (True, 70)),
+        # Both pushed: both kept.
+        ({"boltState": kevo.BOLT_LOCKED, "batteryLevel": 11}, (True, 11)),
+    ],
+)
+async def test_fetch_merges_per_pushed_field(
+    push: dict[str, Any], expected: tuple[bool, int]
+) -> None:
+    """Only the fields a mid-fetch push actually set are protected."""
+    snapshot = {
+        "locks": [{"id": "a", "name": "A", "boltState": "Unlocked", "batteryLevel": 70}]
+    }
+    ref: list[KevoApi] = []
+    response = PushDuringFetch(ref, _msg(lockId="a", **push), snapshot)
+    client, _ = await logged_in(nonce(), response)
+    ref.append(client)
+    lock = KevoLock("a", "A", None, None, 50, True, False)
+    client._locks = {"a": lock}
+    await client.get_locks()
+    assert (lock.is_locked, lock.battery_level) == expected
+
+
+async def test_lock_added_callback_only_for_new_locks() -> None:
+    """Locks first seen by a later fetch are announced once."""
+    one = {"locks": [{"id": "a", "name": "A", "boltState": "Locked"}]}
+    two = {
+        "locks": [
+            {"id": "a", "name": "A", "boltState": "Locked"},
+            {"id": "b", "name": "B", "boltState": "Locked"},
+        ]
+    }
+    client = connected_client(
+        RoutedSession(
+            [FakeResponse(200, one), FakeResponse(200, two), FakeResponse(200, two)],
+            [],
+        )
+    )
+    await client.get_locks()
+    added: list[str] = []
+    unsub = client.register_lock_added_callback(lambda lk: added.append(lk.lock_id))
+    await client.get_locks()
+    await client.get_locks()
+    assert added == ["b"]
+    unsub()
+    assert client._lock_added_callbacks == []

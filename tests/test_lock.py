@@ -18,6 +18,7 @@ from custom_components.kevo_plus.api import (
     COMMAND_PROCESSING,
     KevoAuthError,
     KevoConnectionError,
+    KevoLock,
 )
 from custom_components.kevo_plus.const import DOMAIN
 
@@ -185,3 +186,34 @@ async def test_diagnostics_redacts_credentials(
     assert {lock["name"] for lock in diag["locks"]} == {REDACTED}
     for secret in ("secret", FRONT, BACK, "Front Door", "me@example.com"):
         assert secret not in str(diag)
+
+
+async def test_selected_lock_missing_at_setup_appears_later(
+    hass: HomeAssistant,
+    mock_api: ApiMocks,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """A selected lock absent at setup gets entities when it is listed again.
+
+    An account lock that was never selected is not added.
+    """
+    full = mock_api.locks
+    extra = KevoLock("lock-garage", "Garage", "1.2", "Kwikset", 60, True, False)
+    mock_api.locks = [lk for lk in full if lk.lock_id != BACK]
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(BACK_LOCK) is None
+
+    mock_api.locks = [*full, extra]
+    await mock_api.api.get_locks()
+    await hass.async_block_till_done()
+    assert hass.states.get(BACK_LOCK).state == LockState.UNLOCKED
+    assert hass.states.get("sensor.back_door_battery").state == "80"
+    assert hass.states.get("lock.garage") is None
+    assert BACK in {lk.lock_id for lk in mock_config_entry.runtime_data.locks}
+
+    # A further refresh doesn't duplicate anything.
+    await mock_api.api.get_locks()
+    await hass.async_block_till_done()
+    assert len(hass.states.async_entity_ids("lock")) == 2

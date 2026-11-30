@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import logging
@@ -28,6 +29,21 @@ class KevoData:
 
     api: KevoApi
     locks: list[KevoLock]
+    selected: frozenset[str]
+
+    def track_new_locks(self, add: Callable[[KevoLock], None]) -> Callable[[], None]:
+        """Call ``add`` for each selected lock that first appears after setup.
+
+        A selected lock the cloud omitted at setup gets its entities as soon
+        as a later refresh lists it, without a reload.
+        """
+
+        @callback
+        def _added(lock: KevoLock) -> None:
+            if lock.lock_id in self.selected:
+                add(lock)
+
+        return self.api.register_lock_added_callback(_added)
 
 
 type KevoConfigEntry = ConfigEntry[KevoData]
@@ -67,7 +83,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: KevoConfigEntry) -> bool
 
     wanted = selected_lock_ids(entry)
     locks = [lock for lock in all_locks if lock.lock_id in wanted]
-    entry.runtime_data = KevoData(api=api, locks=locks)
+    entry.runtime_data = data = KevoData(
+        api=api, locks=locks, selected=frozenset(wanted)
+    )
+    entry.async_on_unload(data.track_new_locks(data.locks.append))
     # Only explicit deselection removes devices: a lock missing from one cloud
     # response must not take its entities (and their customisations) with it.
     _remove_stale_devices(hass, entry, set(wanted))

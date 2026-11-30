@@ -26,6 +26,11 @@ async def async_setup_entry(
     """Set up Kevo sensors."""
     data = entry.runtime_data
     async_add_entities(KevoBatterySensor(data.api, lock) for lock in data.locks)
+    entry.async_on_unload(
+        data.track_new_locks(
+            lambda lock: async_add_entities([KevoBatterySensor(data.api, lock)])
+        )
+    )
 
 
 class KevoBatterySensor(KevoEntity, SensorEntity):

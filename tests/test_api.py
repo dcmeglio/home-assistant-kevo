@@ -643,3 +643,66 @@ async def test_login_token_response_stays_strict() -> None:
     script[-1] = FakeResponse(200, {"access_token": "a", "expires_in": 60})
     with pytest.raises(KevoConnectionError):
         await KevoApi(FakeSession(*script), DEVICE).login("me", "pw")  # type: ignore[arg-type]
+
+
+class PushDuringFetch(FakeResponse):
+    """A locks response during which a websocket push arrives."""
+
+    def __init__(self, client_ref: list[KevoApi], push: str, body: Any) -> None:
+        """Store the push to deliver mid-request."""
+        super().__init__(200, body)
+        self._client_ref = client_ref
+        self._push = push
+
+    async def text(self) -> str:
+        """Deliver the push, then return the (older) snapshot."""
+        self._client_ref[0].process_message(self._push)
+        return await super().text()
+
+
+async def test_push_during_fetch_wins_over_older_snapshot() -> None:
+    """A push received while get_locks() awaits is not overwritten.
+
+    Cached: locked. Snapshot (taken before the push): locked. Push: unlocked.
+    The lock must end up unlocked, with only the push notified.
+    """
+    snapshot = {
+        "locks": [
+            {"id": "a", "name": "A renamed", "boltState": "Locked", "batteryLevel": 9},
+            {"id": "b", "name": "B", "boltState": "Unlocked", "batteryLevel": 70},
+        ]
+    }
+    ref: list[KevoApi] = []
+    push = _msg(lockId="a", boltState=kevo.BOLT_UNLOCKED, batteryLevel=60)
+    client, _ = await logged_in(nonce(), PushDuringFetch(ref, push, snapshot))
+    ref.append(client)
+    a = KevoLock("a", "A", None, None, 60, True, False)
+    b = KevoLock("b", "B", None, None, 80, True, False)
+    client._locks = {"a": a, "b": b}
+    notified: list[tuple[str, bool | None]] = []
+    client.register_lock_callback(
+        lambda lk: notified.append((lk.lock_id, lk.is_locked))
+    )
+
+    await client.get_locks()
+
+    # Pushed state kept for "a"; descriptive fields still refreshed.
+    assert (a.is_locked, a.battery_level, a.name) == (False, 60, "A renamed")
+    # "b" had no push: the snapshot applies and listeners hear about it.
+    assert (b.is_locked, b.battery_level) == (False, 70)
+    assert notified == [("a", False), ("b", False)]
+
+
+async def test_fetch_without_changes_does_not_notify() -> None:
+    """An identical snapshot causes no state writes."""
+    body = {
+        "locks": [{"id": "a", "name": "A", "boltState": "Locked", "batteryLevel": 9}]
+    }
+    client, _ = await logged_in(
+        nonce(), FakeResponse(200, body), nonce(), FakeResponse(200, body)
+    )
+    await client.get_locks()
+    notified: list[KevoLock] = []
+    client.register_lock_callback(notified.append)
+    await client.get_locks()
+    assert notified == []

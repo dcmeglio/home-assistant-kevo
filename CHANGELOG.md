@@ -22,6 +22,8 @@ Rewrite for Home Assistant 2026.11.
 - Entities go unavailable while the Kevo push connection is down. After a
   reconnect, lock state is refreshed over REST before they come back, so
   changes missed during the outage are picked up.
+- A websocket push that arrives while lock state is being fetched is no
+  longer overwritten by the (older) fetched state.
 - Devices are only removed when you deselect a lock in Configure, never because
   a lock was missing from one cloud response.
 - Lock entity name follows the device name; battery sensor is diagnostic.

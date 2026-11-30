@@ -96,11 +96,25 @@ class KevoLock:
     is_locking: bool = False
     is_unlocking: bool = False
 
-    def update_from(self, other: KevoLock) -> None:
-        """Copy state from a freshly fetched lock, keeping this object."""
+    def update_from(self, other: KevoLock, *, include_state: bool = True) -> None:
+        """Copy a freshly fetched lock into this object, keeping its identity.
+
+        With include_state=False only descriptive fields (name, firmware,
+        brand) are copied, so newer pushed state is not overwritten.
+        """
         for field in fields(self):
-            if field.name != "lock_id":
+            if field.name == "lock_id":
+                continue
+            if include_state or field.name in _DESCRIPTIVE_FIELDS:
                 setattr(self, field.name, getattr(other, field.name))
+
+    def state_key(self) -> tuple[Any, ...]:
+        """Return the fields that make up the reported state."""
+        return tuple(
+            getattr(self, f.name)
+            for f in fields(self)
+            if f.name not in _DESCRIPTIVE_FIELDS and f.name != "lock_id"
+        )
 
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> KevoLock:
@@ -116,6 +130,8 @@ class KevoLock:
             is_jammed=state in ("BoltJam", "UnlockedBoltJam", "LockedBoltJam"),
         )
 
+
+_DESCRIPTIVE_FIELDS = frozenset({"name", "firmware", "brand"})
 
 # REST boltState -> is_locked. A plain "BoltJam" (or a missing/unknown state)
 # says nothing about the bolt position, so it maps to None (unknown).
@@ -246,6 +262,8 @@ class KevoApi:
         self._user_id: str | None = None
         self._token_lock = asyncio.Lock()
         self._locks: dict[str, KevoLock] = {}
+        # Count of websocket pushes applied per lock (see get_locks).
+        self._push_revisions: dict[str, int] = {}
         self._lock_callbacks: list[Callable[[KevoLock], None]] = []
         self._connection_callbacks: list[Callable[[bool], None]] = []
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -475,23 +493,41 @@ class KevoApi:
         raise KevoAuthError("Access denied after token refresh")
 
     async def get_locks(self) -> list[KevoLock]:
-        """Fetch all locks on the account."""
+        """Fetch all locks on the account and merge them into the cache.
+
+        Known locks are updated in place (entities hold these objects) and
+        listeners are told about any state change. A lock that received a
+        websocket push while the request was in flight keeps the pushed
+        state: the REST snapshot may predate it.
+        """
+        revisions = dict(self._push_revisions)
         data = await self._api_request("GET", f"/api/v2/users/{self._user_id}/locks")
         try:
             fetched = [KevoLock.from_api(item) for item in data["locks"]]
         except (KeyError, TypeError) as err:
             raise KevoConnectionError("Unexpected locks response") from err
-        # Update known locks in place: entities hold references to these
-        # objects, and websocket pushes mutate them.
         locks: list[KevoLock] = []
+        changed: list[KevoLock] = []
         for new in fetched:
-            if (current := self._locks.get(new.lock_id)) is not None:
-                current.update_from(new)
-                locks.append(current)
-            else:
+            if (current := self._locks.get(new.lock_id)) is None:
                 self._locks[new.lock_id] = new
                 locks.append(new)
+                continue
+            pushed_meanwhile = self._push_revisions.get(
+                new.lock_id, 0
+            ) != revisions.get(new.lock_id, 0)
+            before = current.state_key()
+            current.update_from(new, include_state=not pushed_meanwhile)
+            if current.state_key() != before:
+                changed.append(current)
+            locks.append(current)
+        for lock in changed:
+            self._notify(lock)
         return locks
+
+    def _notify(self, lock: KevoLock) -> None:
+        for callback in list(self._lock_callbacks):
+            callback(lock)
 
     async def _send_command(self, lock_id: str, command: int) -> None:
         await self._api_request(
@@ -560,8 +596,10 @@ class KevoApi:
         if command := body.get("command"):
             _apply_command_state(lock, command)
 
-        for callback in list(self._lock_callbacks):
-            callback(lock)
+        self._push_revisions[lock.lock_id] = (
+            self._push_revisions.get(lock.lock_id, 0) + 1
+        )
+        self._notify(lock)
 
     async def _websocket_url(self) -> URL:
         cnonce = base64.b64encode(secrets.token_bytes(64)).decode()
@@ -578,17 +616,13 @@ class KevoApi:
         return URL(f"{WS_URL_BASE}/v3/web/{self._user_id}?{query}", encoded=True)
 
     async def _resync(self) -> None:
-        """Refresh lock state over REST and notify listeners."""
+        """Refresh lock state over REST; get_locks notifies listeners."""
         try:
-            locks = await self.get_locks()
+            await self.get_locks()
         except KevoAuthError:
             raise
         except KevoError as err:
             _LOGGER.debug("Could not resync Kevo locks after reconnect: %s", err)
-            return
-        for lock in locks:
-            for callback in list(self._lock_callbacks):
-                callback(lock)
 
     async def _websocket_session(self) -> None:
         """Connect once and process messages until the socket closes."""

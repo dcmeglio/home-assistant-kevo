@@ -38,10 +38,24 @@ HACS).
 
 ### Coming from dcmeglio/home-assistant-kevo
 
-Both repositories install the `kevo_plus` domain, and the Marketplace allows
-only one repository per domain. In the Marketplace, remove the old
-`dcmeglio/home-assistant-kevo` entry first, then add this one and restart.
-Your config entry, entities and history stay; see "Upgrading from 1.x".
+Both repositories install the `kevo_plus` domain. The Marketplace will not
+install a second repository for a domain that is already installed, and it
+will not uninstall an integration that is still configured. There is no
+built-in way to switch repositories and keep your setup. Choose one:
+
+- **Start fresh (supported):** in the Marketplace, open the old repository,
+  choose **Delete and uninstall**, restart, then install this repository and
+  set the integration up again. This deletes the old devices and entities.
+  New entity IDs follow the 2.0 names (for example `lock.front_door` rather
+  than `lock.front_door_lock`), so update automations and dashboards, or
+  rename the entities back.
+- **Keep your setup (manual, not managed by the Marketplace):** back up, then
+  replace the files in `config/custom_components/kevo_plus/` with this
+  repository's `custom_components/kevo_plus/` and restart. The config entry
+  is migrated in place and entity IDs and history are kept. The Marketplace
+  still lists the old repository as installed and will not offer this
+  repository's updates; never accept an "update" from the old repository,
+  as it would put 1.x back.
 
 ## Entities
 

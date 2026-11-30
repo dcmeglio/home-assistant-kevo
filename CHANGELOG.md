@@ -24,6 +24,9 @@ Rewrite for Home Assistant 2026.11.
   changes missed during the outage are picked up.
 - A websocket push that arrives while lock state is being fetched is no
   longer overwritten by the (older) fetched state.
+- If refreshing lock state after a reconnect fails, entities stay unavailable
+  and the refresh is retried with backoff, instead of showing old state.
+- Entities never come back as available after the integration is unloaded.
 - Devices are only removed when you deselect a lock in Configure, never because
   a lock was missing from one cloud response.
 - Lock entity name follows the device name; battery sensor is diagnostic.
@@ -34,7 +37,8 @@ Rewrite for Home Assistant 2026.11.
 - Proper re-authentication flow (password only, account checked).
 - Options changes reload automatically; stale devices are removed and can be
   deleted from the UI.
-- Diagnostics download with credentials redacted (also works when setup failed).
+- Diagnostics download with credentials, lock IDs and lock names redacted
+  (also works when setup failed).
 - Translated error messages for failed lock/unlock commands.
 - Published for the Home Assistant Marketplace: brand images in the
   integration's `brand/` folder, finished translations only (no

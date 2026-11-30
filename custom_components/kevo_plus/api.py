@@ -561,6 +561,8 @@ class KevoApi:
         return lambda: self._connection_callbacks.remove(callback)
 
     def _set_connected(self, connected: bool) -> None:
+        if connected and self._closing:
+            return  # close() was called: never become available again
         if connected == self._connected:
             return
         self._connected = connected
@@ -615,15 +617,6 @@ class KevoApi:
         query = "".join(f"{k}={quote(v, safe=_URL_SAFE)}&" for k, v in params.items())
         return URL(f"{WS_URL_BASE}/v3/web/{self._user_id}?{query}", encoded=True)
 
-    async def _resync(self) -> None:
-        """Refresh lock state over REST; get_locks notifies listeners."""
-        try:
-            await self.get_locks()
-        except KevoAuthError:
-            raise
-        except KevoError as err:
-            _LOGGER.debug("Could not resync Kevo locks after reconnect: %s", err)
-
     async def _websocket_session(self) -> None:
         """Connect once and process messages until the socket closes."""
         await self._ensure_token()
@@ -634,12 +627,16 @@ class KevoApi:
             headers={"User-Agent": BROWSER_USER_AGENT},
         ) as ws:
             self._ws = ws
-            self._attempts = 0
             _LOGGER.debug("Connected to Kevo websocket")
             if self._was_connected:
-                # Events during the outage were missed: resync first.
-                await self._resync()
+                # Events during the outage were missed: resync before marking
+                # entities available. A failure (KevoError) ends this session,
+                # so entities stay unavailable and the backoff retries both.
+                await self.get_locks()
+            if self._closing:
+                return
             self._set_connected(True)
+            self._attempts = 0  # only a fully restored session resets backoff
             async for msg in ws:
                 if msg.type is aiohttp.WSMsgType.TEXT:
                     self.process_message(msg.data)
@@ -658,6 +655,16 @@ class KevoApi:
         """
         self._closing = False
         self._attempts = 0
+        try:
+            await self._run_websocket_loop(on_auth_failed)
+        finally:
+            # Covers task cancellation (entry unload, shutdown) as well.
+            self._ws = None
+            self._set_connected(False)
+
+    async def _run_websocket_loop(
+        self, on_auth_failed: Callable[[], None] | None
+    ) -> None:
         while not self._closing:
             try:
                 await self._websocket_session()

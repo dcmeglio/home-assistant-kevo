@@ -453,7 +453,13 @@ async def test_run_websocket_processes_and_reconnects() -> None:
         None,
     )
     closed = aiohttp.WSMessage(aiohttp.WSMsgType.CLOSED, None, None)
-    sockets = [FakeWs([text, binary, closed, text]), FakeWs([])]
+
+    class LastWs(FakeWs):
+        async def __anext__(self) -> aiohttp.WSMessage:
+            client._closing = True  # stop after the second session ends
+            raise StopAsyncIteration
+
+    sockets = [FakeWs([text, binary, closed, text]), LastWs([])]
     connects = 0
 
     def ws_connect(url: URL, **kwargs: Any) -> FakeWs:
@@ -461,8 +467,6 @@ async def test_run_websocket_processes_and_reconnects() -> None:
         connects += 1
         assert kwargs["heartbeat"] == kevo.WS_HEARTBEAT
         assert kwargs["headers"]["User-Agent"] == kevo.BROWSER_USER_AGENT
-        if connects == 2:
-            client._closing = True  # stop after the second session
         return sockets.pop(0)
 
     session.ws_connect = ws_connect  # type: ignore[attr-defined]
@@ -542,15 +546,27 @@ async def test_get_locks_updates_existing_objects_in_place() -> None:
     assert original.is_locked is True
 
 
-async def test_resync_failure_keeps_running() -> None:
-    """A failed resync after reconnect is tolerated; the socket still works."""
-    client, session = await logged_in(nonce(), nonce(), nonce(), FakeResponse(500))
-    lock = KevoLock("a", "A", None, None, 50, False, False)
-    client._locks = {"a": lock}
-    text = aiohttp.WSMessage(
-        aiohttp.WSMsgType.TEXT, _msg(lockId="a", boltState=kevo.BOLT_LOCKED), None
+async def test_failed_resync_keeps_entities_unavailable_and_retries() -> None:
+    """If the post-reconnect resync fails, stay unavailable and retry it.
+
+    ws #1 ok; drop; ws #2 resync fails (500) -> not marked available, back off;
+    ws #3 resync succeeds -> available with the fresh state.
+    """
+    snapshot = {"locks": [{"id": "a", "name": "A", "boltState": "Unlocked"}]}
+    client, session = await logged_in(
+        nonce(),  # ws 1
+        nonce(),  # ws 2
+        nonce(),
+        FakeResponse(500),  # resync 2 fails
+        nonce(),  # ws 3
+        nonce(),
+        FakeResponse(200, snapshot),  # resync 3 ok
     )
-    sockets = [FakeWs([]), FakeWs([text])]
+    lock = KevoLock("a", "A", None, None, 50, True, False)
+    client._locks = {"a": lock}
+    states: list[bool] = []
+    client.register_connection_callback(states.append)
+    sockets = [FakeWs([]), FakeWs([]), FakeWs([])]
 
     def ws_connect(url: URL, **kwargs: Any) -> FakeWs:
         if len(sockets) == 1:
@@ -558,9 +574,54 @@ async def test_resync_failure_keeps_running() -> None:
         return sockets.pop(0)
 
     session.ws_connect = ws_connect  # type: ignore[attr-defined]
-    with patch.object(kevo.asyncio, "sleep"):
+    with patch.object(kevo.asyncio, "sleep") as sleep:
         await client.run_websocket()
-    assert lock.is_locked is True
+    # Available after ws 1; not after the failed resync; ws 3 resyncs but
+    # close() was requested during that connect, so it stays unavailable.
+    # Backoff keeps growing because no session was fully restored.
+    assert states == [True, False]
+    assert lock.is_locked is False  # resync 3 still applied the snapshot
+    assert [c.args[0] for c in sleep.await_args_list] == [2, 4]
+
+
+async def test_close_during_connect_never_becomes_available() -> None:
+    """close() while a connection is opening keeps entities unavailable."""
+    client, session = await logged_in(nonce())
+    states: list[bool] = []
+    client.register_connection_callback(states.append)
+
+    def ws_connect(url: URL, **kwargs: Any) -> FakeWs:
+        client._closing = True  # close() lands mid-handshake
+        return FakeWs([])
+
+    session.ws_connect = ws_connect  # type: ignore[attr-defined]
+    await client.run_websocket()
+    assert states == []
+    assert client.connected is False
+
+
+async def test_cancelling_the_task_marks_unavailable() -> None:
+    """Cancelling the background task (unload/shutdown) clears availability."""
+    client, session = await logged_in(nonce())
+    states: list[bool] = []
+    client.register_connection_callback(states.append)
+    hold = asyncio.Event()
+
+    class HangingWs(FakeWs):
+        async def __anext__(self) -> aiohttp.WSMessage:
+            await hold.wait()
+            raise StopAsyncIteration
+
+    session.ws_connect = lambda url, **kw: HangingWs([])  # type: ignore[attr-defined]
+    task = asyncio.create_task(client.run_websocket())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert client.connected is True
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert client.connected is False
+    assert states == [True, False]
 
 
 async def test_resync_auth_failure_reports() -> None:

@@ -108,7 +108,8 @@ def export(img: Image.Image, size: int) -> Image.Image:
         (round(small.width * scale), round(small.height * scale)), Image.LANCZOS
     )
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    out.paste(small, ((size - small.width) // 2, (size - small.height) // 2), small)
+    # Plain paste: masking with the image itself would apply its alpha twice.
+    out.paste(small, ((size - small.width) // 2, (size - small.height) // 2))
     return out
 
 

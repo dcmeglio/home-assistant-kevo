@@ -269,3 +269,29 @@ async def test_reconfigure_legacy_entry_adopts_account(
     )
     assert result["reason"] == "reconfigure_successful"
     assert mock_config_entry.unique_id == USER_ID
+
+
+async def test_reconfigure_legacy_entry_cannot_change_email(
+    hass: HomeAssistant, mock_api: ApiMocks, mock_config_entry: MockConfigEntry
+) -> None:
+    """Without an account id, a new email could bind another account: refuse it.
+
+    The original email (any case) still works and records the account id.
+    """
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(mock_config_entry, unique_id=None)
+    result = await mock_config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USERNAME: "other@example.com", CONF_PASSWORD: "p"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "legacy_email_change"}
+    mock_api.login.assert_not_called()
+    assert mock_config_entry.data[CONF_USERNAME] == "me@example.com"
+    assert mock_config_entry.unique_id is None
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USERNAME: "ME@example.com", CONF_PASSWORD: "p"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert mock_config_entry.unique_id == USER_ID

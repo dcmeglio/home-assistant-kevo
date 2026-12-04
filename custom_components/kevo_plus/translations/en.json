@@ -48,7 +48,8 @@
     "error": {
       "cannot_connect": "Failed to connect to the Kevo cloud.",
       "invalid_auth": "Invalid email or password.",
-      "unknown": "Unexpected error."
+      "unknown": "Unexpected error.",
+      "legacy_email_change": "Sign in once with your current email address first, then you can change it."
     },
     "abort": {
       "already_configured": "This Kevo account is already configured.",

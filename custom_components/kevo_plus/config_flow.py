@@ -192,7 +192,17 @@ class KevoConfigFlow(ConfigFlow, domain=DOMAIN):
         """Change the email address or password of the Kevo account."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
-        if user_input is not None:
+        if (
+            user_input is not None
+            and entry.unique_id is None
+            and user_input[CONF_USERNAME].casefold()
+            != entry.data[CONF_USERNAME].casefold()
+        ):
+            # Entries from 1.x have no account id to compare against until
+            # they've signed in once, so a new email could bind a different
+            # account. Same email means same account, so allow only that.
+            errors["base"] = "legacy_email_change"
+        elif user_input is not None:
             api, errors = await self._try_login(
                 user_input[CONF_USERNAME],
                 user_input[CONF_PASSWORD],

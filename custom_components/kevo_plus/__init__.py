@@ -54,7 +54,7 @@ def selected_lock_ids(entry: ConfigEntry) -> list[str]:
     return list(entry.options.get(CONF_LOCKS, entry.data.get(CONF_LOCKS, [])))
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: KevoConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: KevoConfigEntry) -> None:
     """Set up Kevo Plus from a config entry."""
     # A dedicated session: the login flow relies on its own cookie jar.
     api = KevoApi(
@@ -101,18 +101,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: KevoConfigEntry) -> bool
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: KevoConfigEntry) -> bool:
-    """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+async def async_unload_entry(hass: HomeAssistant, entry: KevoConfigEntry) -> None:
+    """Unload a config entry; raises a translated error if a platform fails."""
+    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
 
 
-async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Migrate old config entries."""
-    if entry.version > 1:
-        return False
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Migrate old config entries.
+
+    Entries from a newer major version (a downgrade) never reach this
+    function: Home Assistant rejects them itself (MIGRATION_ERROR).
+    """
 
     if entry.minor_version < 2:
         # Persist the device id that 1.x derived from the password on every
@@ -125,8 +126,6 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             minor_version=2,
         )
         _LOGGER.debug("Migrated config entry to version 1.2")
-
-    return True
 
 
 async def async_remove_config_entry_device(

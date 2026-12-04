@@ -22,7 +22,7 @@ CREDS = {CONF_USERNAME: "me@example.com", CONF_PASSWORD: "secret"}
 @pytest.fixture(autouse=True)
 def no_setup() -> object:
     """Do not set the entry up when a flow creates it."""
-    with patch("custom_components.kevo_plus.async_setup_entry", return_value=True):
+    with patch("custom_components.kevo_plus.async_setup_entry", return_value=None):
         yield
 
 
@@ -173,4 +173,99 @@ async def test_reauth_legacy_entry_without_unique_id(
         result["flow_id"], {CONF_PASSWORD: "new"}
     )
     assert result["reason"] == "reauth_successful"
+    assert mock_config_entry.unique_id == USER_ID
+
+
+async def test_reconfigure_updates_credentials(
+    hass: HomeAssistant, mock_api: ApiMocks, mock_config_entry: MockConfigEntry
+) -> None:
+    """Reconfigure changes email and password in place, keeping the device id."""
+    mock_config_entry.add_to_hass(hass)
+    result = await mock_config_entry.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    schema = result["data_schema"].schema
+    username_key = next(k for k in schema if k == CONF_USERNAME)
+    assert username_key.description == {"suggested_value": "me@example.com"}
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_USERNAME: "new@example.com", CONF_PASSWORD: "new-secret"},
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert mock_config_entry.data[CONF_USERNAME] == "new@example.com"
+    assert mock_config_entry.data[CONF_PASSWORD] == "new-secret"
+    assert mock_config_entry.title == "new@example.com"
+    assert mock_config_entry.unique_id == USER_ID
+    assert str(mock_api.api._device_id) == mock_config_entry.data[CONF_DEVICE_ID]
+    assert mock_api.login.await_args.args[1:] == ("new@example.com", "new-secret")
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (KevoAuthError, "invalid_auth"),
+        (KevoConnectionError, "cannot_connect"),
+        (RuntimeError, "unknown"),
+    ],
+)
+async def test_reconfigure_errors_recover(
+    hass: HomeAssistant,
+    mock_api: ApiMocks,
+    mock_config_entry: MockConfigEntry,
+    error: type[Exception],
+    expected: str,
+) -> None:
+    """Errors keep the typed email on the form, and a retry succeeds."""
+    mock_config_entry.add_to_hass(hass)
+    mock_api.login.side_effect = error
+    result = await mock_config_entry.start_reconfigure_flow(hass)
+    typed = {CONF_USERNAME: "typo@example.com", CONF_PASSWORD: "bad"}
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], typed)
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": expected}
+    username_key = next(k for k in result["data_schema"].schema if k == CONF_USERNAME)
+    assert username_key.description == {"suggested_value": "typo@example.com"}
+    assert mock_config_entry.data[CONF_PASSWORD] == "secret"  # unchanged
+
+    mock_api.login.side_effect = mock_api.side_effects["login"]
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USERNAME: "me@example.com", CONF_PASSWORD: "good"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+
+
+async def test_reconfigure_rejects_other_account(
+    hass: HomeAssistant, mock_api: ApiMocks, mock_config_entry: MockConfigEntry
+) -> None:
+    """Credentials for a different Kevo account are refused; nothing changes."""
+    mock_config_entry.add_to_hass(hass)
+
+    async def other_login(api, username, password):  # type: ignore[no-untyped-def]
+        mock_api.instances.append(api)
+        api._user_id = "someone-else"
+
+    mock_api.login.side_effect = other_login
+    result = await mock_config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USERNAME: "other@example.com", CONF_PASSWORD: "x"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_account"
+    assert mock_config_entry.data[CONF_USERNAME] == "me@example.com"
+    assert mock_config_entry.unique_id == USER_ID
+
+
+async def test_reconfigure_legacy_entry_adopts_account(
+    hass: HomeAssistant, mock_api: ApiMocks, mock_config_entry: MockConfigEntry
+) -> None:
+    """An entry without a unique id (from 1.x) adopts the account id."""
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(mock_config_entry, unique_id=None)
+    result = await mock_config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USERNAME: "me@example.com", CONF_PASSWORD: "p"}
+    )
+    assert result["reason"] == "reconfigure_successful"
     assert mock_config_entry.unique_id == USER_ID

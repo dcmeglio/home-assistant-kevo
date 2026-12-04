@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.1.0
+
+### Added
+- **Reconfigure:** change the email address or password of the Kevo account
+  from the integration's ⋮ menu, without removing it. Signing in to a
+  different Kevo account is refused, so locks, devices and entities stay intact.
+
+### Changed
+- Set-up, unload and migration follow the Home Assistant 2026.11+ pattern:
+  they return nothing and raise translated errors instead of returning
+  True/False. Unloading uses `async_unload_platforms_or_raise`.
+- README rewritten for the Marketplace listing: supported devices, how updates
+  work, examples, known limitations, troubleshooting and removal. GitHub-only
+  parts (badges, install steps, development) are hidden in the Marketplace.
+  The switching guide now reflects that Home Assistant restores devices and
+  entities when the integration is set up again.
+- CI also tests against the newest Home Assistant release, betas included.
+
+Requires Home Assistant 2026.11 or newer (unchanged); tested on 2026.11.3 and
+2026.12.0.
+
 ## 2.0.2
 
 ### Changed

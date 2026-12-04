@@ -186,6 +186,48 @@ class KevoConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the email address or password of the Kevo account."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            api, errors = await self._try_login(
+                user_input[CONF_USERNAME],
+                user_input[CONF_PASSWORD],
+                entry.data[CONF_DEVICE_ID],
+            )
+            if api is not None:
+                # Same Kevo account only: switching accounts would orphan the
+                # locks, devices and entities this entry owns.
+                await self.async_set_unique_id(api.user_id)
+                if entry.unique_id is not None:
+                    self._abort_if_unique_id_mismatch(reason="wrong_account")
+                return self.async_update_reload_and_abort(
+                    entry,
+                    title=user_input[CONF_USERNAME],
+                    unique_id=api.user_id,
+                    data_updates={
+                        CONF_USERNAME: user_input[CONF_USERNAME],
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    },
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(
+                    {
+                        probatio.Required(CONF_USERNAME): USERNAME_SELECTOR,
+                        probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
+                    }
+                ),
+                {CONF_USERNAME: entry.data[CONF_USERNAME], **(user_input or {})},
+            ),
+            errors=errors,
+        )
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: KevoConfigEntry) -> KevoOptionsFlow:

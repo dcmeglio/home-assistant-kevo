@@ -43,3 +43,19 @@ jobs:
       - run: ruff format --check .
       - run: mypy --strict --ignore-missing-imports custom_components/kevo_plus
       - run: pytest --cov=custom_components.kevo_plus --cov-report=term-missing
+
+  tests-latest:
+    # Early warning: the newest Home Assistant, betas included. Kept as a
+    # separate job so the required "Lint, type-check and test" check (which
+    # pins the oldest supported release) keeps its name.
+    name: Tests (newest Home Assistant, incl. beta)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      # pytest-homeassistant pins the matching homeassistant release.
+      - run: pip install --pre --upgrade pytest-homeassistant
+      - run: python -c "import homeassistant.const as c; print('Home Assistant', c.__version__)"
+      - run: pytest

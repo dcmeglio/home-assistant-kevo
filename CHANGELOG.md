@@ -7,6 +7,10 @@
   from the integration's ⋮ menu, without removing it. Signing in to a
   different Kevo account is refused, so locks, devices and entities stay intact.
 
+### Fixed
+- After a failed sign-in, the setup and reconfigure forms re-fill only the
+  email address; the typed password is no longer sent back to the browser.
+
 ### Changed
 - Set-up, unload and migration follow the Home Assistant 2026.11+ pattern:
   they return nothing and raise translated errors instead of returning

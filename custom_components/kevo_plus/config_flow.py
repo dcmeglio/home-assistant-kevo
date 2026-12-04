@@ -130,7 +130,8 @@ class KevoConfigFlow(ConfigFlow, domain=DOMAIN):
                         probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
                     }
                 ),
-                user_input,
+                # Re-fill only the email after an error, never the password.
+                {CONF_USERNAME: user_input[CONF_USERNAME]} if user_input else None,
             ),
             errors=errors,
         )
@@ -233,7 +234,10 @@ class KevoConfigFlow(ConfigFlow, domain=DOMAIN):
                         probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
                     }
                 ),
-                {CONF_USERNAME: entry.data[CONF_USERNAME], **(user_input or {})},
+                # Re-fill only the email after an error, never the password.
+                {
+                    CONF_USERNAME: (user_input or entry.data)[CONF_USERNAME],
+                },
             ),
             errors=errors,
         )

@@ -295,3 +295,34 @@ async def test_reconfigure_legacy_entry_cannot_change_email(
     )
     assert result["reason"] == "reconfigure_successful"
     assert mock_config_entry.unique_id == USER_ID
+
+
+def _suggested(result: dict, key: str) -> object:  # type: ignore[type-arg]
+    field = next(k for k in result["data_schema"].schema if k == key)
+    return (field.description or {}).get("suggested_value")
+
+
+@pytest.mark.parametrize("flow", ["user", "reconfigure"])
+async def test_failed_sign_in_never_returns_the_password(
+    hass: HomeAssistant,
+    mock_api: ApiMocks,
+    mock_config_entry: MockConfigEntry,
+    flow: str,
+) -> None:
+    """After an error the email is kept but the password is not sent back."""
+    mock_api.login.side_effect = KevoAuthError
+    if flow == "user":
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+    else:
+        mock_config_entry.add_to_hass(hass)
+        result = await mock_config_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_USERNAME: "typed@example.com", CONF_PASSWORD: "s3cret-typed"},
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert _suggested(result, CONF_USERNAME) == "typed@example.com"
+    assert _suggested(result, CONF_PASSWORD) is None
+    assert "s3cret-typed" not in repr(result)

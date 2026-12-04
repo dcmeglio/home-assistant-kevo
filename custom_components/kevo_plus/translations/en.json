@@ -31,18 +31,32 @@
         "data_description": {
           "password": "Your current mykevo.com password."
         }
+      },
+      "reconfigure": {
+        "title": "Update your Kevo sign-in",
+        "description": "Change the email address or password Home Assistant uses for this Kevo account. Your locks, devices and entities stay as they are.",
+        "data": {
+          "username": "Email",
+          "password": "Password"
+        },
+        "data_description": {
+          "username": "The email address you sign in to mykevo.com with.",
+          "password": "Your current mykevo.com password."
+        }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to the Kevo cloud.",
       "invalid_auth": "Invalid email or password.",
-      "unknown": "Unexpected error."
+      "unknown": "Unexpected error.",
+      "legacy_email_change": "Sign in once with your current email address first, then you can change it."
     },
     "abort": {
       "already_configured": "This Kevo account is already configured.",
       "no_locks": "No locks were found on this Kevo account.",
       "reauth_successful": "Re-authentication was successful.",
-      "wrong_account": "That password signs in to a different Kevo account."
+      "wrong_account": "Those details sign in to a different Kevo account. Add that account as a new entry instead.",
+      "reconfigure_successful": "Your Kevo sign-in was updated."
     }
   },
   "options": {

@@ -130,7 +130,8 @@ class KevoConfigFlow(ConfigFlow, domain=DOMAIN):
                         probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
                     }
                 ),
-                user_input,
+                # Re-fill only the email after an error, never the password.
+                {CONF_USERNAME: user_input[CONF_USERNAME]} if user_input else None,
             ),
             errors=errors,
         )
@@ -183,6 +184,61 @@ class KevoConfigFlow(ConfigFlow, domain=DOMAIN):
                 {probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR}
             ),
             description_placeholders={"username": entry.data[CONF_USERNAME]},
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the email address or password of the Kevo account."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if (
+            user_input is not None
+            and entry.unique_id is None
+            and user_input[CONF_USERNAME].casefold()
+            != entry.data[CONF_USERNAME].casefold()
+        ):
+            # Entries from 1.x have no account id to compare against until
+            # they've signed in once, so a new email could bind a different
+            # account. Same email means same account, so allow only that.
+            errors["base"] = "legacy_email_change"
+        elif user_input is not None:
+            api, errors = await self._try_login(
+                user_input[CONF_USERNAME],
+                user_input[CONF_PASSWORD],
+                entry.data[CONF_DEVICE_ID],
+            )
+            if api is not None:
+                # Same Kevo account only: switching accounts would orphan the
+                # locks, devices and entities this entry owns.
+                await self.async_set_unique_id(api.user_id)
+                if entry.unique_id is not None:
+                    self._abort_if_unique_id_mismatch(reason="wrong_account")
+                return self.async_update_reload_and_abort(
+                    entry,
+                    title=user_input[CONF_USERNAME],
+                    unique_id=api.user_id,
+                    data_updates={
+                        CONF_USERNAME: user_input[CONF_USERNAME],
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    },
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(
+                    {
+                        probatio.Required(CONF_USERNAME): USERNAME_SELECTOR,
+                        probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
+                    }
+                ),
+                # Re-fill only the email after an error, never the password.
+                {
+                    CONF_USERNAME: (user_input or entry.data)[CONF_USERNAME],
+                },
+            ),
             errors=errors,
         )
 

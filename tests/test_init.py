@@ -147,10 +147,11 @@ async def test_legacy_entry_is_migrated(
 async def test_future_version_is_rejected(
     hass: HomeAssistant, mock_api: ApiMocks
 ) -> None:
-    """Downgrading from a newer major version fails migration."""
+    """A newer major version (downgrade) is rejected before setup runs."""
     entry = MockConfigEntry(domain=DOMAIN, version=2, data={})
     await _setup(hass, entry)
     assert entry.state is ConfigEntryState.MIGRATION_ERROR
+    mock_api.login.assert_not_called()
 
 
 async def test_unique_ids_are_kept_from_1x(

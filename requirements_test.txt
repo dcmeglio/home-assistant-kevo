@@ -1,0 +1,7 @@
+# Test/lint dependencies, pinned to the oldest supported Home Assistant
+# release (hacs.json "homeassistant"). CI also tests the newest, incl. betas.
+homeassistant==2026.11.3
+pytest-homeassistant==2026.11.3
+pytest-cov
+ruff
+mypy

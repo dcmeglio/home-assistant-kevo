@@ -98,3 +98,7 @@ ENV/
 
 # Visual Studio Code
 .vscode/
+
+# Type checker / linter caches
+.mypy_cache/
+.ruff_cache/

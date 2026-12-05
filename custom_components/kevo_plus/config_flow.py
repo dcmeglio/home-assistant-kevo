@@ -1,147 +1,275 @@
-"""Config flow for Kevo Plus integration."""
+"""Config flow for the Kevo Plus integration."""
+
 from __future__ import annotations
 
-import hashlib
+from collections.abc import Mapping
 import logging
-import uuid
 from typing import Any
+import uuid
 
-import homeassistant.helpers.config_validation as cv
-import voluptuous as vol
-from aiokevoplus import KevoApi, KevoAuthError
-from homeassistant import config_entries
+from aiohttp import ClientSession
+from homeassistant.config_entries import (
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResult
-from httpx import ConnectError, ConnectTimeout
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+import probatio
 
-from .const import CONF_LOCKS, DOMAIN
+from . import KevoConfigEntry, selected_lock_ids
+from .api import KevoApi, KevoAuthError, KevoError
+from .const import CONF_DEVICE_ID, CONF_LOCKS, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-STEP_USER_DATA_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_USERNAME): str,
-        vol.Required(CONF_PASSWORD): str,
-    }
+USERNAME_SELECTOR = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
+)
+PASSWORD_SELECTOR = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
 )
 
 
-class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+def _locks_schema(locks: dict[str, str], default: list[str]) -> probatio.Schema:
+    return probatio.Schema(
+        {
+            probatio.Required(CONF_LOCKS, default=default): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(value=lock_id, label=name)
+                        for lock_id, name in locks.items()
+                    ],
+                    multiple=True,
+                )
+            )
+        }
+    )
+
+
+class KevoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Kevo Plus."""
 
-    def __init__(self) -> None:
-        self.data: dict = {}
-
-        self._api: KevoApi = None
-        self._locks = None
-
     VERSION = 1
+    MINOR_VERSION = 2
 
-    async def async_step_reauth(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Hande reauthentication step."""
-        return await self.async_step_user()
+    def __init__(self) -> None:
+        """Initialise the flow."""
+        self._data: dict[str, Any] = {}
+        self._locks: dict[str, str] = {}
+        self._session: ClientSession | None = None
+
+    async def _try_login(
+        self, username: str, password: str, device_id: str
+    ) -> tuple[KevoApi | None, dict[str, str]]:
+        """Log in; return the API client or an errors dict."""
+        self._release_session()
+        self._session = async_create_clientsession(self.hass, auto_cleanup=False)
+        api = KevoApi(self._session, uuid.UUID(device_id))
+        try:
+            await api.login(username, password)
+        except KevoAuthError:
+            return None, {"base": "invalid_auth"}
+        except KevoError:
+            return None, {"base": "cannot_connect"}
+        except Exception:
+            _LOGGER.exception("Unexpected error logging in to Kevo")
+            return None, {"base": "unknown"}
+        return api, {}
+
+    def _release_session(self) -> None:
+        """Detach the flow's temporary session (it shares HA's connector)."""
+        if self._session is not None:
+            self._session.detach()
+            self._session = None
+
+    @callback
+    def async_remove(self) -> None:
+        """Clean up when the flow ends or is aborted."""
+        self._release_session()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle the initial step."""
-        if user_input is None:
-            return self.async_show_form(
-                step_id="user", data_schema=STEP_USER_DATA_SCHEMA
+    ) -> ConfigFlowResult:
+        """Ask for Kevo credentials."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            device_id = str(uuid.uuid4())
+            api, errors = await self._try_login(
+                user_input[CONF_USERNAME], user_input[CONF_PASSWORD], device_id
             )
-
-        errors = {}
-
-        try:
-            device_id = uuid.UUID(
-                bytes=hashlib.md5(user_input[CONF_PASSWORD].encode()).digest()
-            )
-            self._api = KevoApi(device_id)
-
-            await self._api.login(user_input[CONF_USERNAME], user_input[CONF_PASSWORD])
-            self._locks = {dev.lock_id: dev.name for dev in await self._api.get_locks()}
-            self.data = user_input
-            return await self.async_step_devices()
-        except KevoAuthError:
-            errors["base"] = "invalid_auth"
-        except (ConnectError, ConnectTimeout):
-            errors["base"] = "cannot_connect"
-        except Exception as ex:  # pylint: disable=broad-except
-            _LOGGER.exception("Unexpected exception: %s", ex)
-            errors["base"] = "unknown"
+            if api is not None:
+                await self.async_set_unique_id(api.user_id)
+                self._abort_if_unique_id_configured()
+                try:
+                    locks = await api.get_locks()
+                except KevoError:
+                    errors["base"] = "cannot_connect"
+                else:
+                    if not locks:
+                        return self.async_abort(reason="no_locks")
+                    self._locks = {lock.lock_id: lock.name for lock in locks}
+                    self._data = {**user_input, CONF_DEVICE_ID: device_id}
+                    return await self.async_step_locks()
 
         return self.async_show_form(
-            step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
-        )
-
-    async def async_step_devices(self, user_input: dict[str, Any] | None = None):
-        """Handle lock selection step."""
-        if user_input is None:
-            return self.async_show_form(
-                step_id="devices",
-                data_schema=vol.Schema(
+            step_id="user",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(
                     {
-                        vol.Required(
-                            CONF_LOCKS, default=list(self._locks)
-                        ): cv.multi_select(self._locks)
+                        probatio.Required(CONF_USERNAME): USERNAME_SELECTOR,
+                        probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
                     }
                 ),
-            )
+                # Re-fill only the email after an error, never the password.
+                {CONF_USERNAME: user_input[CONF_USERNAME]} if user_input else None,
+            ),
+            errors=errors,
+        )
 
-        self.data.update(user_input)
-        return self.async_create_entry(
-            title=self.data[CONF_USERNAME], data=self.data, options=user_input
+    async def async_step_locks(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Let the user choose which locks to add."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title=self._data[CONF_USERNAME],
+                data={**self._data, **user_input},
+                options=user_input,
+            )
+        return self.async_show_form(
+            step_id="locks", data_schema=_locks_schema(self._locks, list(self._locks))
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Start reauthentication."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the password again."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            api, errors = await self._try_login(
+                entry.data[CONF_USERNAME],
+                user_input[CONF_PASSWORD],
+                entry.data[CONF_DEVICE_ID],
+            )
+            if api is not None:
+                await self.async_set_unique_id(api.user_id)
+                if entry.unique_id is not None:
+                    self._abort_if_unique_id_mismatch(reason="wrong_account")
+                return self.async_update_reload_and_abort(
+                    entry,
+                    unique_id=api.user_id,
+                    data_updates={CONF_PASSWORD: user_input[CONF_PASSWORD]},
+                )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=probatio.Schema(
+                {probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR}
+            ),
+            description_placeholders={"username": entry.data[CONF_USERNAME]},
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the email address or password of the Kevo account."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if (
+            user_input is not None
+            and entry.unique_id is None
+            and user_input[CONF_USERNAME].casefold()
+            != entry.data[CONF_USERNAME].casefold()
+        ):
+            # Entries from 1.x have no account id to compare against until
+            # they've signed in once, so a new email could bind a different
+            # account. Same email means same account, so allow only that.
+            errors["base"] = "legacy_email_change"
+        elif user_input is not None:
+            api, errors = await self._try_login(
+                user_input[CONF_USERNAME],
+                user_input[CONF_PASSWORD],
+                entry.data[CONF_DEVICE_ID],
+            )
+            if api is not None:
+                # Same Kevo account only: switching accounts would orphan the
+                # locks, devices and entities this entry owns.
+                await self.async_set_unique_id(api.user_id)
+                if entry.unique_id is not None:
+                    self._abort_if_unique_id_mismatch(reason="wrong_account")
+                return self.async_update_reload_and_abort(
+                    entry,
+                    title=user_input[CONF_USERNAME],
+                    unique_id=api.user_id,
+                    data_updates={
+                        CONF_USERNAME: user_input[CONF_USERNAME],
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    },
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(
+                    {
+                        probatio.Required(CONF_USERNAME): USERNAME_SELECTOR,
+                        probatio.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
+                    }
+                ),
+                # Re-fill only the email after an error, never the password.
+                {
+                    CONF_USERNAME: (user_input or entry.data)[CONF_USERNAME],
+                },
+            ),
+            errors=errors,
         )
 
     @staticmethod
     @callback
-    def async_get_options_flow(
-        config_entry: config_entries.ConfigEntry,
-    ) -> config_entries.OptionsFlow:
-        """Get the options flow for this handler."""
-        return OptionsFlowHandler(config_entry)
+    def async_get_options_flow(config_entry: KevoConfigEntry) -> KevoOptionsFlow:
+        """Return the options flow."""
+        return KevoOptionsFlow()
 
 
-class OptionsFlowHandler(config_entries.OptionsFlow):
-    """Options flow for picking devices."""
+class KevoOptionsFlow(OptionsFlowWithReload):
+    """Choose which locks are added."""
 
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        """Initialize options flow."""
-        self.config_entry = config_entry
-
-    async def async_step_init(self, user_input=None):
-        """Manage the options."""
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the lock picker."""
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            return self.async_create_entry(data=user_input)
 
-        if self.config_entry.state != config_entries.ConfigEntryState.LOADED:
-            return self.async_abort(reason="unknown")
-
-        data = self.hass.data[DOMAIN][self.config_entry.entry_id]
+        entry: KevoConfigEntry = self.config_entry
         try:
-            locks = {dev.lock_id: dev.name for dev in await data.get_all_devices()}
+            locks = await entry.runtime_data.api.get_locks()
         except KevoAuthError:
             return self.async_abort(reason="invalid_auth")
-        except (ConnectError, ConnectTimeout):
+        except KevoError:
             return self.async_abort(reason="cannot_connect")
-        except Exception:
-            return self.async_abort(reason="unknown")
-
-        default_locks = self.config_entry.options.get(CONF_LOCKS)
-        if default_locks is None:
-            default_locks = self.config_entry.data.get(CONF_LOCKS)
 
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_LOCKS,
-                        default=default_locks,
-                    ): cv.multi_select(locks),
-                }
+            data_schema=_locks_schema(
+                {lock.lock_id: lock.name for lock in locks}, selected_lock_ids(entry)
             ),
         )

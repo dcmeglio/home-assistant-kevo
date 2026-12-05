@@ -7,6 +7,8 @@
 [![Validate](https://github.com/AnthonyBe/home-assistant-kevo/actions/workflows/validate.yml/badge.svg)](https://github.com/AnthonyBe/home-assistant-kevo/actions/workflows/validate.yml)
 <!-- ha-marketplace:exclude-end -->
 
+<a href="https://www.buymeacoffee.com/AnthonyBe" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/default-orange.png" alt="Buy Me A Coffee" height="28" width="119"></a>
+
 Lock, unlock and monitor Kwikset **Kevo** smart locks from Home
 Assistant, through the Kevo Plus cloud. Lock changes are pushed to Home
 Assistant as they happen, so there is no polling.
